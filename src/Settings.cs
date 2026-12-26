@@ -12,6 +12,7 @@ namespace FysZeRewardOverlay;
 
 public enum MapSource { Broadcast, Gsi }
 public enum RewardValueAlignment { Right, Left, Center }
+public readonly record struct ParameterPosition(int X, int Y);
 
 public sealed class Settings
 {
@@ -42,6 +43,13 @@ public sealed class Settings
     public string ToggleHotkey { get; set; } = "Ctrl+Shift+F8";
     public string MoveHotkey { get; set; } = "Ctrl+Shift+F9";
     public string SettingsHotkey { get; set; } = "Ctrl+Shift+F10";
+    public string MapParametersHotkey { get; set; } = "Alt+O";
+    public string MoveMapParametersHotkey { get; set; } = "Alt+N";
+    public ParameterPosition? MapParametersPosition { get; set; }
+    public bool AutoShowMapParameters { get; set; }
+    public bool AutoCloseMapParameters { get; set; }
+    public int MapParametersCloseSeconds { get; set; } = 10;
+    public ParameterAppearance MapParametersAppearance { get; set; } = new();
     public string StageUpHotkey { get; set; } = "Shift+=";
     public string StageDownHotkey { get; set; } = "Shift+-";
     public double BackgroundOpacity { get; set; } = DefaultBackgroundOpacity;
@@ -72,7 +80,7 @@ public sealed class Settings
     public static Settings CreateDefault() => new()
     {
         ToggleHotkey = "Alt+P",
-        MoveHotkey = "Alt+O",
+        MoveHotkey = "Alt+M",
         Scale = 0.85,
         RowSpacing = 6,
         ColumnSpacing = -24,
@@ -90,8 +98,8 @@ public sealed class Settings
     {
         try
         {
-            var settings = JsonSerializer.Deserialize<Settings>(File.ReadAllText(Path.Combine(directory, "settings.json")));
-            return settings?.Validate() ?? CreateDefault();
+            using var document = JsonDocument.Parse(File.ReadAllText(Path.Combine(directory, "settings.json")));
+            return document.RootElement.ValueKind == JsonValueKind.Null ? CreateDefault() : FromJson(document.RootElement);
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException or ArgumentException)
         {
@@ -108,7 +116,7 @@ public sealed class Settings
             !root.EnumerateObject().Any(property => writableProperties.Any(candidate => candidate.Set is not null && candidate.Name == property.Name)))
             throw new JsonException("请选择 ZE 奖励悬浮窗的 JSON 配置文件。");
 
-        var settings = root.Deserialize<Settings>()!.Validate();
+        var settings = FromJson(root);
         if (settings.BroadcastPath.Length > 0)
         {
             if (!BroadcastFiles.TryNormalize(settings.BroadcastPath, out var normalized))
@@ -118,8 +126,27 @@ public sealed class Settings
         return settings;
     }
 
+    private static Settings FromJson(JsonElement root)
+    {
+        var settings = root.Deserialize<Settings>()!.Validate();
+        // Older profiles used Alt+O for dragging. Leave unrelated custom bindings intact.
+        bool Same(string a, string b) => Shortcut.TryParse(a, out var x) && Shortcut.TryParse(b, out var y) && x == y;
+        string FreeKey(params string[] preferred) => preferred.Concat(Enumerable.Range(1, 11).Select(i => $"Ctrl+Alt+F{i}"))
+            .First(key => !settings.Hotkeys.Any(used => Same(used, key)));
+        if (!root.TryGetProperty(nameof(MapParametersHotkey), out _))
+        {
+            if (Same(settings.MoveHotkey, "Alt+O")) settings.MoveHotkey = FreeKey("Alt+M", "Ctrl+Shift+F9");
+            else if (settings.Hotkeys.Count(key => Same(key, "Alt+O")) > 1) settings.MapParametersHotkey = FreeKey("Alt+M", "Alt+Shift+O");
+        }
+        if (!root.TryGetProperty(nameof(MoveMapParametersHotkey), out _) && settings.Hotkeys.Count(key => Same(key, "Alt+N")) > 1)
+            settings.MoveMapParametersHotkey = FreeKey("Alt+Shift+N", "Ctrl+Alt+N");
+        return settings;
+    }
+
     private Settings Validate()
     {
+        MapParametersCloseSeconds = Math.Clamp(MapParametersCloseSeconds, 5, 60);
+        MapParametersAppearance = (MapParametersAppearance ?? new()).Validated();
         BackgroundOpacity = double.IsFinite(BackgroundOpacity) ? Math.Clamp(BackgroundOpacity, 0, 0.95) : DefaultBackgroundOpacity;
         Scale = double.IsFinite(Scale) ? Math.Clamp(Scale, 0.7, 1.8) : DefaultScale;
         RowSpacing = Math.Clamp(RowSpacing, 0, MaxRowSpacing);
@@ -160,14 +187,15 @@ public sealed class Settings
     public Settings Copy()
     {
         var copy = (Settings)MemberwiseClone();
+        copy.MapParametersAppearance = MapParametersAppearance with { Styles = new(MapParametersAppearance.Styles) };
         copy.FieldTextStyles = new(FieldTextStyles);
         copy.KzTextColors = new(KzTextColors);
         copy.DisplayOrder = (OverlayField[])DisplayOrder.Clone();
         return copy;
     }
     [JsonIgnore]
-    public string[] Hotkeys => new[] { ToggleHotkey, MoveHotkey, SettingsHotkey, StageUpHotkey, StageDownHotkey };
-    internal int ActiveHotkeyCount => MapSource == MapSource.Gsi ? 5 : 3;
+    public string[] Hotkeys => new[] { ToggleHotkey, MoveHotkey, SettingsHotkey, MapParametersHotkey, MoveMapParametersHotkey, StageUpHotkey, StageDownHotkey };
+    internal int ActiveHotkeyCount => MapSource == MapSource.Gsi ? 7 : 5;
     public bool Hides(OverlayField field) => (HiddenFields & field) != 0;
     public OverlayTextStyle TextStyleFor(OverlayField field) => FieldTextStyles.TryGetValue(field, out var style)
         ? style.WithFallback(GlobalTextStyle) : GlobalTextStyle;
@@ -175,45 +203,65 @@ public sealed class Settings
 
 public readonly record struct Shortcut(uint Modifiers, uint VirtualKey)
 {
+    private static readonly Dictionary<Key, string> Names = new()
+    {
+        [Key.OemPlus] = "=", [Key.OemMinus] = "-", [Key.OemComma] = ",", [Key.OemPeriod] = ".",
+        [Key.OemQuestion] = "/", [Key.OemSemicolon] = ";", [Key.OemQuotes] = "'", [Key.OemTilde] = "`",
+        [Key.OemOpenBrackets] = "[", [Key.OemCloseBrackets] = "]", [Key.OemPipe] = "\\",
+        [Key.Return] = "Enter", [Key.Back] = "Backspace", [Key.Escape] = "Esc",
+        [Key.Capital] = "CapsLock", [Key.Prior] = "PageUp", [Key.Next] = "PageDown",
+        [Key.Snapshot] = "PrintScreen", [Key.Scroll] = "ScrollLock",
+        [Key.Add] = "NumPadAdd", [Key.Subtract] = "NumPadSubtract", [Key.Multiply] = "NumPadMultiply",
+        [Key.Divide] = "NumPadDivide", [Key.Decimal] = "NumPadDecimal"
+    };
+    private static readonly Dictionary<string, Key> KeysByName = Names.ToDictionary(p => p.Value, p => p.Key, StringComparer.OrdinalIgnoreCase);
+
+    internal static bool IsModifier(Key key) => key is Key.LeftCtrl or Key.RightCtrl or Key.LeftShift or Key.RightShift
+        or Key.LeftAlt or Key.RightAlt or Key.LWin or Key.RWin;
+
     public static bool TryParse(string text, out Shortcut result)
     {
         result = default;
         if (string.IsNullOrWhiteSpace(text)) return false;
         uint modifiers = 0;
         Key key = Key.None;
-        foreach (var word in text.Split('+', StringSplitOptions.TrimEntries | StringSplitOptions.RemoveEmptyEntries))
+        foreach (var word in text.Split('+', StringSplitOptions.TrimEntries))
         {
             switch (word.ToUpperInvariant())
             {
                 case "CTRL": case "CONTROL": modifiers |= 2; break;
                 case "ALT": modifiers |= 1; break;
                 case "SHIFT": modifiers |= 4; break;
+                case "WIN": case "WINDOWS": modifiers |= 8; break;
                 default:
-                    string name = word switch
-                    {
-                        "=" => nameof(Key.OemPlus),
-                        "-" => nameof(Key.OemMinus),
-                        _ => word.Length == 1 && char.IsDigit(word[0]) ? "D" + word : word
-                    };
-                    if (key != Key.None || !Enum.TryParse(name, true, out key)) return false;
+                    if (key != Key.None || word.Length == 0) return false;
+                    if (KeysByName.TryGetValue(word, out key)) break;
+                    string name = word.Length == 1 && char.IsAsciiDigit(word[0]) ? "D" + word : word;
+                    if (!name.All(char.IsAsciiLetterOrDigit) || !char.IsAsciiLetter(name[0]) ||
+                        !Enum.TryParse(name, true, out key) || key == Key.None) return false;
                     break;
             }
         }
-        bool validKey = key >= Key.A && key <= Key.Z || key >= Key.D0 && key <= Key.D9 ||
-            key >= Key.F1 && key <= Key.F24 || key is Key.OemPlus or Key.OemMinus;
-        if (modifiers == 0 || !validKey || key == Key.F12) return false;
-        result = new(modifiers, (uint)KeyInterop.VirtualKeyFromKey(key));
+        if (IsModifier(key) || key is Key.None or Key.F12 or Key.System or Key.ImeProcessed or Key.DeadCharProcessed) return false;
+        uint vk = (uint)KeyInterop.VirtualKeyFromKey(key);
+        if (vk == 0) return false;
+        result = new(modifiers, vk);
         return true;
     }
-    public static string? FromEvent(KeyEventArgs e)
+    internal static string? Format(Key key, ModifierKeys mods)
     {
-        var key = e.Key == Key.System ? e.SystemKey : e.Key;
-        var mods = Keyboard.Modifiers;
-        string name = key switch { Key.OemPlus => "=", Key.OemMinus => "-", _ => key.ToString() };
-        string value = ((mods & ModifierKeys.Control) != 0 ? "Ctrl+" : "") + ((mods & ModifierKeys.Alt) != 0 ? "Alt+" : "") + ((mods & ModifierKeys.Shift) != 0 ? "Shift+" : "") + name;
-        if ((mods & ModifierKeys.Windows) != 0) return null;
+        string name = key is >= Key.D0 and <= Key.D9 ? key.ToString()[1..] : Names.GetValueOrDefault(key, key.ToString());
+        string value = ((mods & ModifierKeys.Control) != 0 ? "Ctrl+" : "") + ((mods & ModifierKeys.Alt) != 0 ? "Alt+" : "")
+            + ((mods & ModifierKeys.Shift) != 0 ? "Shift+" : "") + ((mods & ModifierKeys.Windows) != 0 ? "Win+" : "") + name;
         return TryParse(value, out _) ? value : null;
     }
+
+    internal static Key EventKey(KeyEventArgs e) => e.Key switch
+    {
+        Key.System => e.SystemKey, Key.ImeProcessed => e.ImeProcessedKey,
+        Key.DeadCharProcessed => e.DeadCharProcessedKey, _ => e.Key
+    };
+    public static string? FromEvent(KeyEventArgs e) => Format(EventKey(e), Keyboard.Modifiers);
 }
 
 public sealed class HotkeyManager : IDisposable
@@ -237,7 +285,7 @@ public sealed class HotkeyManager : IDisposable
         var next = new List<Shortcut>();
         foreach (var value in values)
         {
-            if (!Shortcut.TryParse(value, out var shortcut)) { error = "快捷键无效：" + value + "。请使用 Ctrl / Alt / Shift 加字母、数字、功能键（不含 F12）或 = / -。"; return false; }
+            if (!Shortcut.TryParse(value, out var shortcut)) { error = "快捷键无效：" + value + "。请按单键或组合键，F12 为系统保留键。"; return false; }
             if (next.Contains(shortcut)) { error = "快捷键不能重复。"; return false; }
             next.Add(shortcut);
         }
@@ -253,7 +301,7 @@ public sealed class HotkeyManager : IDisposable
                 for (int j = 0; j < previous.Length; j++)
                     if (Native.RegisterHotKey(handle, j + 1, previous[j].Modifiers | 0x4000, previous[j].VirtualKey)) restored.Add(previous[j]);
                 registered = previous;
-                error = "快捷键 " + values[i] + " 已被其他程序占用，请换一个组合。" + (restored.Count != previous.Length ? " 原快捷键未全部恢复，可从托盘打开设置。" : "");
+                error = "快捷键 " + values[i] + " 被系统保留或已被其他程序占用，请换一个键。" + (restored.Count != previous.Length ? " 原快捷键未全部恢复，可从托盘打开设置。" : "");
                 return false;
             }
         }

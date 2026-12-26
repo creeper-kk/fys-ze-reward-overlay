@@ -65,7 +65,108 @@ Check(rejected, "missing fields are never silently zero");
 Check(Shortcut.TryParse("Ctrl+Alt+R", out var one) && one.Modifiers == 3 && one.VirtualKey == 82, "hotkey modifiers and virtual key");
 Check(Shortcut.TryParse("Shift+=", out var up) && up == new Shortcut(4, 0xbb) &&
     Shortcut.TryParse("Shift+-", out var down) && down == new Shortcut(4, 0xbd), "stage hotkeys use the equals and minus keys");
-Check(!Shortcut.TryParse("R", out _) && !Shortcut.TryParse("Ctrl+F12", out _) && !Shortcut.TryParse("Alt+R+M", out _), "reject unsafe or invalid shortcuts");
+Check(!Shortcut.TryParse("Ctrl+F12", out _) && !Shortcut.TryParse("Alt+R+M", out _) &&
+    !Shortcut.TryParse("Ctrl+LeftAlt", out _) && !Shortcut.TryParse("255", out _) && !Shortcut.TryParse("Ctrl++", out _),
+    "reject reserved, modifier-only, malformed or multi-key shortcuts");
+foreach (var (key, vk) in new (string, uint)[] { ("R", 82), ("7", 55), ("D7", 55), ("NumPad7", 103),
+    ("NumPadAdd", 107), ("NumPadDecimal", 110), ("Tab", 9), ("Enter", 13), ("Esc", 27), ("Space", 32),
+    ("PageUp", 33), ("Left", 37), ("Delete", 46), ("F24", 135), (";", 186), ("[", 219), ("\\", 220), ("'", 222) })
+{
+    Check(Shortcut.TryParse(key, out var single) && single == new Shortcut(0, vk) &&
+        Shortcut.TryParse("Win+Shift+" + key, out var modified) && modified == new Shortcut(12, vk) &&
+        Shortcut.TryParse(Shortcut.Format(System.Windows.Input.KeyInterop.KeyFromVirtualKey((int)vk),
+            System.Windows.Input.ModifierKeys.Control)!, out var recorded) && recorded == new Shortcut(2, vk),
+        "single, modified and recorded shortcut: " + key);
+}
+
+const string parameterConfig = """
+// ze_infect_sort_by_immunity "true"
+ze_infect_sort_by_immunity "false"
+ze_infect_mother_ratio "12" // players
+sv_falldamage_scale 0
+ze_knockback_scale "0.9"
+ze_cash_damage_zombie "1.35"
+ze_skill_hunter_power "210.0"
+ze_skill_faster_speed "1.5"
+ze_skill_blader_damage "64.0"
+ze_skill_deimos_amount "4"
+ze_skill_yaksha_damage "3"
+ze_skill_dancer_speed "0.6"
+ze_skill_farter_regen "5000"
+ze_skill_cirrus_range "128"
+ze_skill_smoker_range "300"
+""";
+Check(MapParameters.Parse("\uFEFF" + parameterConfig) is { Knockback: "0.9", FallDamage: "0", RandomInfection: true,
+    MotherRatio: "12", Cash: "1.35", Hunter: "210.0", Faster: "1.5", Blader: "64.0", ArmoredDamage: 24.96m, Deimos: "4",
+    Yaksha: "3", Dancer: "0.6", Farter: "5000", Cirrus: "128", Smoker: "300" }, "read all map parameters and estimate armored damage");
+Check(MapParameters.Parse("ze_infect_sort_by_immunity true\nze_infect_mother_ratio 0\nze_skill_blader_damage nope") is
+    { RandomInfection: false, MotherRatio: null, ArmoredDamage: null } && MapParameters.Parse("// ze_skill_blader_damage 999") is null,
+    "do not treat absent values as zero or random");
+Check(MapParameters.Bundled("ze_devil_may_cry") is { MotherRatio: "7", RandomInfection: true, Smoker: "270" } &&
+    MapParameters.Bundled("ze_urbanstone") is { MotherRatio: null, RandomInfection: null } &&
+    MapParameters.Bundled("_extreme_ze_toggle_theory") is null, "embedded snapshot uses exact standard map files");
+var extreme = BroadcastReader.Parse("地图: ZE_TEST\n关卡: EX1");
+var parameterHandler = new FakeHandler { Body = parameterConfig };
+using (var maps = new MapParameterRepository(new HttpClient(parameterHandler)))
+{
+    var online = await maps.GetAsync(extreme.Map, default);
+    Check(online.Data?.MotherRatio == "12" && parameterHandler.LastPath == "/fyscs/cs2/master/2001/csgo/cfg/map-configs/ze_test.cfg",
+        "EX stage uses only the normalized map file");
+    await maps.GetAsync(extreme.Map, default);
+    Check(parameterHandler.Requests == 1, "cache requests for the same map");
+    parameterHandler.Body = parameterConfig.Replace("\"12\"", "\"8\"");
+    Check((await maps.GetAsync("ze_../outside", default)) is { IsTemplate: true, Data.MotherRatio: "8" } &&
+        parameterHandler.LastPath == "/fyscs/cs2/master/2001/csgo/cfg/map-configs/_template.cfg",
+        "unsafe map names can only fetch the template");
+    parameterHandler.Status = HttpStatusCode.NotFound;
+    Check((await maps.GetAsync("ze_lego", default)) is { IsTemplate: true, Data.MotherRatio: "8" } &&
+        (await maps.GetAsync("", default)).IsTemplate && (await maps.GetAsync("kz_grotto", default)).IsTemplate,
+        "unmatched, empty and non-ZE names use the template");
+    parameterHandler.Fail = true;
+    Check((await maps.GetAsync("ze_devil_may_cry", default)).Data?.MotherRatio == "7", "use bundled parameters offline");
+}
+using (var offline = new MapParameterRepository(new HttpClient(new FakeHandler { Fail = true })))
+{
+    Check((await offline.GetAsync("ze_unknown_example", default)) is { IsTemplate: true, Data: { Knockback: "1.0", FallDamage: "1.0",
+        RandomInfection: false, MotherRatio: "7", Cash: "0.8", Hunter: "180.0", Faster: "1.4", Blader: "64.0", Deimos: "5", Yaksha: "2",
+        Dancer: "0.6", Farter: "5000", Cirrus: "128", Smoker: "500" } }, "offline fallback uses every value from _template.cfg");
+}
+foreach (string literal in new[] { "1", "1.0", "1.00", "0.9000000000000001" })
+{
+    var rawMap = MapParameters.Parse($"ze_knockback_scale \"{literal}\"\nsv_falldamage_scale 0.0\nze_skill_faster_speed 1.40")!;
+    Check(ParameterItem.Basic.Single(x => x.Field == ParameterField.Knockback).Format(rawMap) == literal &&
+        ParameterItem.Basic.Single(x => x.Field == ParameterField.FallDamage).Format(rawMap) == "0.0" &&
+        ParameterItem.Skills.Single(x => x.Field == ParameterField.Faster).Format(rawMap) == "1.40",
+        "preserve literal configuration numbers including trailing zeros: " + literal);
+}
+var session = new MapParameterSession();
+session.Update(extreme, false);
+Check(!session.Visible, "disabled preference leaves the map window hidden");
+session.Update(extreme, false, toggle: true);
+Check(session.Visible, "manual toggle works without a recognized stage");
+session.Update(extreme, false, toggle: true);
+session.Update(broadcast, true);
+Check(session.Visible, "auto-show on map change");
+session.Update(broadcast, true, toggle: true);
+session.Update(broadcast with { Stage = 9, CtScore = 8, Kills = 20 }, true);
+Check(!session.Visible, "stage and combat changes cannot reopen a dismissed window");
+session.Update(broadcast with { ServerNumber = 2 }, true);
+Check(session.Visible, "new server shows the same map again");
+session.Update(BroadcastReader.Invalid("disconnect"), true);
+Check(session.Visible, "an open window switches to template data on disconnect");
+session.Update(BroadcastReader.Invalid("disconnect"), true, toggle: true);
+session.Update(broadcast, true);
+Check(session.Visible, "reconnecting can reopen the same map");
+session.Update(broadcast, true, toggle: true);
+session.Update(BroadcastReader.Parse("地图: kz_grotto"), true);
+Check(!session.Visible, "KZ does not auto-open ZE parameters");
+Check(session.Update(broadcast, true) && !session.Update(broadcast with { StageText = "EX1" }, true) &&
+    !session.Update(broadcast with { Kills = 8, CtScore = 4 }, true),
+    "start the timer once per map, not on EX, score or combat updates");
+session.Dismiss();
+Check(!session.Update(broadcast with { Stage = 2 }, true) && !session.Visible, "timer dismissal survives stage changes");
+Check(session.Update(broadcast, true, toggle: true) && session.Update(extreme, true) &&
+    session.Update(extreme with { ServerNumber = 3 }, true), "manual opening and switching maps or servers restart the timer");
 Check(OverlayOptions.TryIntervals("0.25", "3", out var poll, out var refresh, out _) && poll == 250 && refresh == 3, "custom update intervals parsed with correct units");
 Check(!OverlayOptions.TryIntervals("0.1", "10", out _, out _, out _) && !OverlayOptions.TryIntervals("61", "10", out _, out _, out _), "poll interval bounds enforced");
 Check(OverlayOptions.TryIntervals("1", "4320", out _, out var maxRefresh, out _) && maxRefresh == 4320, "the full three-day reward refresh interval is accepted");
@@ -146,11 +247,14 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.1", releaseClient) is null, "startup never uses another version's notes");
     releaseHandler.Status = HttpStatusCode.NotFound;
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
-    Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0 &&
-        ReleaseCheck.GetBundledRelease("1.3.0.1") is { Tag: "v1.3.0.1" } bundledKz &&
-        bundledKz.Notes.Contains("KZ 地图探测") && bundledKz.Notes.Contains("非全球图") &&
-        ReleaseCheck.GetBundledRelease("1.3.0.1a") is null,
-        "the final KZ release contains the merged offline announcement and supersedes the preview build");
+    Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
+        "the final KZ release supersedes the preview build");
+    Check(ReleaseCheck.LocalVersion == "1.4.0.1" &&
+        ReleaseCheck.TryCompare("v1.4.0.1", "1.3.0.1", out int parameterOrder) && parameterOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.0.1" } bundledParameters &&
+        bundledParameters.Notes.Contains("地图参数") && bundledParameters.Notes.Contains("Alt+N") &&
+        ReleaseCheck.GetBundledRelease("1.3.0.1") is null,
+        "the map parameter release ships its own offline announcement and supersedes the KZ release");
     releaseHandler.Status = HttpStatusCode.OK;
     releaseHandler.Body = """{"tag_name":"latest"}""";
     bool invalidRelease = false;
@@ -308,7 +412,20 @@ try
     { "ToggleHotkey":"Alt+P", "MoveHotkey":"Alt+O", "BackgroundOpacity":0.15,"Scale":0.9,"Left":2057,"Top":0,"Locked":true }
     """);
     loaded = Settings.Load(temporary);
-    Check(loaded.ToggleHotkey == "Alt+P" && loaded.MoveHotkey == "Alt+O" && loaded.BackgroundOpacity == 0.15 && loaded.Left == 2057, "upgrade preserves existing personal settings");
+    Check(loaded.ToggleHotkey == "Alt+P" && loaded.MoveHotkey == "Alt+M" && loaded.MapParametersHotkey == "Alt+O" &&
+        !loaded.AutoShowMapParameters && loaded.BackgroundOpacity == 0.15 && loaded.Left == 2057,
+        "migrate the old default drag hotkey without changing other settings");
+    var legacyProfile = Path.Combine(temporary, "legacy.json");
+    File.WriteAllText(legacyProfile, """{"MoveHotkey":"alt+o","ToggleHotkey":"Alt+M"}""");
+    var migrated = Settings.Import(legacyProfile);
+    Check(migrated.ToggleHotkey == "Alt+M" && migrated.MapParametersHotkey == "Alt+O" && migrated.MoveHotkey == "Ctrl+Shift+F9",
+        "drag migration avoids existing custom shortcuts");
+    File.WriteAllText(legacyProfile, """{"ToggleHotkey":"Alt+O","MoveHotkey":"Ctrl+F2"}""");
+    Check(Settings.Import(legacyProfile) is { ToggleHotkey: "Alt+O", MoveHotkey: "Ctrl+F2", MapParametersHotkey: "Alt+M" },
+        "preserve Alt+O if explicitly assigned to another action");
+    File.WriteAllText(legacyProfile, """{"MapParametersHotkey":"alt+n","MoveHotkey":"Alt+Shift+N"}""");
+    Check(Settings.Import(legacyProfile) is { MapParametersHotkey: "alt+n", MoveHotkey: "Alt+Shift+N", MoveMapParametersHotkey: "Ctrl+Alt+N" },
+        "preserve existing case-insensitive Alt+N bindings when adding the parameter move key");
     Check(!loaded.IsSvip && !loaded.UseNativeDamage, "existing profiles default to non-SVIP and kill estimates");
     Check(loaded.DisplayOrder.SequenceEqual(OverlayOptions.ReorderableFields), "existing profiles retain the original row order");
     Check(loaded.MapSource == MapSource.Broadcast && loaded.BroadcastPath == BroadcastFiles.DefaultPath, "existing settings default to the original TXT source");
@@ -326,15 +443,63 @@ try
     var exported = Path.Combine(temporary, "backup.json");
     settings.Locked = false;
     settings.ObsEnabled = true;
+    settings.MapParametersHotkey = "NumPad3";
+    settings.MoveMapParametersHotkey = "NumPad4";
+    settings.MapParametersPosition = new ParameterPosition(-1120, 250);
+    settings.AutoShowMapParameters = true;
+    settings.MoveHotkey = "Alt+O";
     settings.Export(exported);
     var imported = Settings.Import(exported);
+    Check(imported is { MapParametersHotkey: "NumPad3", AutoShowMapParameters: true, MoveHotkey: "Alt+O", ActiveHotkeyCount: 7 } &&
+        imported.Hotkeys[3] == "NumPad3", "saved map shortcut and preference survive import and do not trigger migration");
+    Check(imported.MapParametersPosition == new ParameterPosition(-1120, 250) && imported.MoveMapParametersHotkey == "NumPad4" &&
+        imported.Hotkeys[4] == "NumPad4" && imported.Hotkeys[5] == settings.StageUpHotkey && imported.Hotkeys[6] == settings.StageDownHotkey,
+        "parameter position and hotkey are independent and precede both GSI shortcuts");
     imported.Export(exported);
     Check(imported.MapSource == MapSource.Gsi && imported.BroadcastPath == "" && imported.Left == -100 &&
         !imported.Locked && imported.ObsEnabled && imported.ValueAlignment == RewardValueAlignment.Center &&
         imported.TextStyleFor(OverlayField.Unavailable).Color == "#ABCDEF",
         "configuration round trip preserves source, window placement, lock and appearance");
     var defaultSettings = Settings.Load(Path.Combine(temporary, "fresh"));
-    Check(defaultSettings.ToggleHotkey == "Alt+P" && defaultSettings.MoveHotkey == "Alt+O" &&
+    Check(defaultSettings is { AutoCloseMapParameters: false, MapParametersCloseSeconds: 10 } &&
+        defaultSettings.MapParametersAppearance.Style(ParameterText.Value).Size == 17 &&
+        defaultSettings.GlobalTextStyle.Size == 28, "independent map appearance and opt-in 10 second timeout");
+    var parameterPath = Path.Combine(temporary, "parameters.json");
+    var parameterSettings = defaultSettings.Copy();
+    parameterSettings.AutoCloseMapParameters = true;
+    parameterSettings.MapParametersCloseSeconds = 4;
+    parameterSettings.MapParametersAppearance = new()
+    {
+        FontFamily = "Consolas", Scale = 1.3, BackgroundOpacity = 0.45, RowSpacing = 7,
+        HiddenFields = ParameterField.Source | ParameterField.Knockback | ParameterField.ArmoredDamage,
+        Styles = new()
+        {
+            [ParameterText.Global] = new(Color: "#33aaee", Weight: 700),
+            [ParameterText.Value] = new(Size: 21),
+            [ParameterText.Map] = new(Size: 90, Color: "invalid")
+        }
+    };
+    parameterSettings.Export(parameterPath);
+    var parameterImport = Settings.Import(parameterPath);
+    Check(parameterImport is { AutoCloseMapParameters: true, MapParametersCloseSeconds: 5 } &&
+        parameterImport.MapParametersAppearance is { FontFamily: "Consolas", Scale: 1.3, BackgroundOpacity: 0.45, RowSpacing: 7 } &&
+        parameterImport.MapParametersAppearance.Style(ParameterText.Value) == new OverlayTextStyle(21, "#33AAEE", 700) &&
+        parameterImport.MapParametersAppearance.Style(ParameterText.Map).Size == 24 &&
+        parameterImport.GlobalTextStyle == defaultSettings.GlobalTextStyle, "map styles persist with local fallback and a five-second minimum");
+    Check(!parameterImport.MapParametersAppearance.Shows(ParameterField.Knockback) &&
+        !parameterImport.MapParametersAppearance.Shows(ParameterField.ArmorNote | ParameterField.ArmoredDamage) &&
+        parameterImport.MapParametersAppearance.Shows(ParameterField.Blader) &&
+        parameterImport.HiddenFields == defaultSettings.HiddenFields &&
+        defaultSettings.MapParametersAppearance.HiddenFields == ParameterField.None,
+        "parameter visibility remains independent of reward visibility after import");
+    parameterImport.Copy().MapParametersAppearance.Styles.Clear();
+    Check(parameterImport.MapParametersAppearance.Styles.Count == 3, "copy map text styles without aliasing");
+    parameterSettings.MapParametersCloseSeconds = 61;
+    parameterSettings.Export(parameterPath);
+    Check(Settings.Import(parameterPath).MapParametersCloseSeconds == 60, "map timeout cannot exceed a minute");
+    Check(defaultSettings.ToggleHotkey == "Alt+P" && defaultSettings.MoveHotkey == "Alt+M" &&
+        defaultSettings.MapParametersHotkey == "Alt+O" && !defaultSettings.AutoShowMapParameters && defaultSettings.ActiveHotkeyCount == 5 &&
+        defaultSettings.Hotkeys[4] == "Alt+N" && defaultSettings.MapParametersPosition is null &&
         defaultSettings.Scale == 0.85 && defaultSettings.RowSpacing == 6 && defaultSettings.ColumnSpacing == -24 &&
         defaultSettings.ValueAlignment == RewardValueAlignment.Left && defaultSettings.GlobalTextStyle.Size == 28 &&
         defaultSettings.PollIntervalMilliseconds == 10000 && defaultSettings.RewardRefreshMinutes == 1440 &&

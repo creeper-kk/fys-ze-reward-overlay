@@ -17,8 +17,8 @@ internal sealed class OverlaySettingsPreview : DockPanel
     private readonly TextBlock menuLabel = new();
     private readonly Border menuPreview;
     private readonly TextBlock empty = Text("当前模板中的显示项均已隐藏", 13, "#B6B6BD");
-    private static readonly Brush GridBackground = CreateGridBackground();
-    private static readonly Brush SolidBackground = Brush("#202023");
+    internal static readonly Brush GridBackground = CreateGridBackground();
+    internal static readonly Brush SolidBackground = Brush("#202023");
     private Settings? draft;
     private OverlayField field;
     private string kzSample = "T1";

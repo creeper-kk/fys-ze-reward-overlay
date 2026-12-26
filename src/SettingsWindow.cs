@@ -10,6 +10,7 @@ using System.Threading.Tasks;
 using System.Windows;
 using System.Windows.Automation;
 using System.Windows.Controls;
+using System.Windows.Controls.Primitives;
 using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
@@ -18,7 +19,7 @@ using System.Windows.Shell;
 
 namespace FysZeRewardOverlay;
 
-public sealed class SettingsWindow : Window
+public sealed partial class SettingsWindow : Window
 {
     private const string GlobalTextLabel = "全局配置";
     private const string UseGlobalTextLabel = OverlayTextStyle.UseGlobalLabel;
@@ -44,21 +45,22 @@ public sealed class SettingsWindow : Window
     private int aboutPageIndex;
     internal AppUpdates? Updates { get; init; }
     private readonly ComboBox fonts = new();
-    private readonly ComboBox textTargets = new() { Width = 224, MaxDropDownHeight = 300, SelectedValuePath = nameof(Tag) };
-    private readonly TextBox textSize = new();
-    private readonly TextBlock textSizePlaceholder = OverlayWindow.Text("", 12, "#A1A1AA");
-    private readonly TextBox textColor = new();
-    private readonly ComboBox textWeight = new() { Width = 150, MaxDropDownHeight = 300 };
-    private readonly Dictionary<OverlayField, TextStyleDraft> styleDrafts = new();
-    private readonly Dictionary<string, RadioButton> swatches = new();
+    private readonly ComboBox parameterFonts = new();
+    private readonly TextStyleEditor<OverlayField> rewardStyles;
+    private readonly TextStyleEditor<ParameterText> parameterStyles;
+    private readonly RadioButton rewardTab;
+    private readonly RadioButton parameterTab;
+    private readonly RadioButton displayParameterTab;
+    private readonly Dictionary<ParameterField, CheckBox> parameterFields = new();
+    private readonly CheckBox parameterAutoClose = new() { Tag = "关闭", Content = "开启" };
+    private readonly Slider parameterSeconds = new() { Minimum = 5, Maximum = 60, TickFrequency = 1, IsSnapToTickEnabled = true };
+    private readonly Slider parameterOpacity = new() { Maximum = 100, TickFrequency = 1, IsSnapToTickEnabled = true };
+    private readonly Slider parameterScale = new() { Minimum = 70, Maximum = 180, TickFrequency = 5, IsSnapToTickEnabled = true };
+    private readonly Slider parameterSpacing = new() { Maximum = Settings.MaxRowSpacing, TickFrequency = 1, IsSnapToTickEnabled = true };
     private readonly ComboBox kzColorTargets = new() { Width = 150, MaxDropDownHeight = 300 };
     private readonly TextBox kzColorValue = new() { Width = 80 };
     private readonly Dictionary<string, RadioButton> kzSwatches = new();
     private readonly Dictionary<string, string> kzColorDrafts = new();
-    private Button resetTextSize = null!;
-    private Button resetTextColor = null!;
-    private OverlayField textTarget;
-    private bool loadingTextStyle;
     private readonly Dictionary<OverlayField, CheckBox> displayFields = new();
     private readonly StackPanel displayRows = new() { Background = Brushes.Transparent };
     private readonly Dictionary<OverlayField, Grid> sortableRows = new();
@@ -75,6 +77,9 @@ public sealed class SettingsWindow : Window
     private readonly ComboBox kzMode = new() { SelectedValuePath = nameof(Tag) };
     private readonly KzMapPanel kzMapPanel = new() { Visibility = Visibility.Collapsed };
     private int kzPageIndex;
+    private int shortcutPageIndex;
+    private readonly Viewbox parameterPreview = new() { StretchDirection = StretchDirection.DownOnly };
+    private readonly DockPanel parameterPane = new() { Visibility = Visibility.Collapsed };
     private readonly TextBlock obsStatus = OverlayWindow.Text("", 12, "#A1A1AA");
     private readonly TextBox obsUrl = new() { Text = ObsBrowserSource.Url, IsReadOnly = true };
     private Button obsOpen = null!;
@@ -98,7 +103,8 @@ public sealed class SettingsWindow : Window
     private readonly DockPanel editor = new();
     private readonly DockPanel rightPane = new() { Margin = new Thickness(4, 8, 22, 20) };
     private readonly Border integration;
-    private readonly TextBox[] shortcuts = new TextBox[5];
+    private readonly TextBox[] shortcuts = new TextBox[7];
+    private readonly CheckBox autoShowMapParameters = new() { Tag = "关闭", Content = "开启" };
     private readonly TextBlock inferredStage = OverlayWindow.Text("等待比分推断关卡", 11, "#A1A1AA");
     private readonly Slider opacity = new() { Minimum = 0, Maximum = 95, TickFrequency = 5, IsSnapToTickEnabled = true };
     private readonly Slider scale = new() { Minimum = 70, Maximum = 180, TickFrequency = 5, IsSnapToTickEnabled = true };
@@ -204,7 +210,25 @@ public sealed class SettingsWindow : Window
         integration = BuildComponentIntegration();
         DockPanel.SetDock(integration, Dock.Bottom);
         rightPane.Children.Add(integration);
-        rightPane.Children.Add(new Grid { Children = { preview, kzMapPanel } });
+        var parameterHeading = OverlayWindow.Text("地图参数预览", 15, "#F0F0F2", true);
+        DockPanel.SetDock(parameterHeading, Dock.Top);
+        parameterHeading.Margin = new Thickness(0, 0, 0, 13);
+        parameterPane.Children.Add(parameterHeading);
+        var parameterCanvas = new Border
+        {
+            Child = parameterPreview, Background = OverlaySettingsPreview.GridBackground,
+            CornerRadius = new CornerRadius(9), Padding = new Thickness(12)
+        };
+        var gridBackground = Option("网格背景", "ParameterBackground");
+        var plainBackground = Option("纯色背景", "ParameterBackground");
+        gridBackground.Checked += (_, _) => parameterCanvas.Background = OverlaySettingsPreview.GridBackground;
+        plainBackground.Checked += (_, _) => parameterCanvas.Background = OverlaySettingsPreview.SolidBackground;
+        gridBackground.IsChecked = true;
+        var backgrounds = new WrapPanel { Children = { gridBackground, plainBackground }, Margin = new Thickness(0, 0, 0, 6) };
+        DockPanel.SetDock(backgrounds, Dock.Top);
+        parameterPane.Children.Add(backgrounds);
+        parameterPane.Children.Add(parameterCanvas);
+        rightPane.Children.Add(new Grid { Children = { preview, kzMapPanel, parameterPane } });
         Grid.SetRow(rightPane, 1);
         Grid.SetColumn(rightPane, 2);
         root.Children.Add(rightPane);
@@ -292,7 +316,11 @@ public sealed class SettingsWindow : Window
         Note(panel, "在 FYS 助手的直播中心 → 直播助手 → 显示内容中勾选“地图”和“关卡”。叠层文本生成后会自动读取。");
 
         panel = AddPage("外观与字体", "\uE8D2");
-        Section(panel, "布局");
+        var appearance = AddOverlayTabs(panel);
+        rewardTab = appearance.RewardTab;
+        parameterTab = appearance.ParameterTab;
+        panel = appearance.Rewards;
+        Label(panel, "布局");
         AddSlider(panel, "上下行间距", rowSpacing, "增加相邻显示行之间的距离", " px");
         AddSlider(panel, "左右文字间距", columnSpacing, "相对默认间距的调整量，负值可拉近奖励名称和数字", " px");
         Label(panel, "数值对齐");
@@ -314,18 +342,33 @@ public sealed class SettingsWindow : Window
         if (toggleMove is not null) positionActions.Children.Add(Button("拖动 / 锁定悬浮窗", toggleMove, false));
         positionActions.Children.Add(Button("恢复悬浮窗位置", reset, false));
         panel.Children.Add(positionActions);
-        Label(panel, "悬浮窗字体");
-        fonts.ItemsSource = FontCatalog.Installed;
-        fonts.ItemTemplate = (DataTemplate)FindResource("FontOptionLabel");
-        TextSearch.SetTextPath(fonts, nameof(FontOption.DisplayName));
-        fonts.SelectedValuePath = nameof(FontOption.Name);
-        fonts.Padding = new Thickness(8, 6, 8, 6); fonts.FontSize = 14;
-        fonts.MaxDropDownHeight = 300; fonts.IsTextSearchEnabled = true;
-        panel.Children.Add(fonts);
-        BuildTextStyleEditor(panel);
+        AddFontPicker(panel, fonts);
+        rewardStyles = new(this, panel, OverlayTypography.Labels
+            .Where(pair => pair.Key is not (OverlayField.KzDifficulty or OverlayField.KzMode))
+            .ToDictionary(pair => pair.Key, pair => pair.Value), OverlayTypography.DefaultFor);
         BuildKzColorEditor(panel);
 
+        panel = appearance.Parameters;
+        panel.Children.Add(CreateSwitchRow("自动关闭地图参数悬浮窗", parameterAutoClose, new Thickness(0, 0, 0, 2)));
+        parameterSeconds.IsEnabledChanged += (_, _) => parameterSeconds.Opacity = parameterSeconds.IsEnabled ? 1 : 0.4;
+        AddSlider(panel, "显示时长", parameterSeconds, "可选 5～60 秒，手动呼出和进服自动显示均生效。", " 秒");
+        parameterAutoClose.Checked += (_, _) => parameterSeconds.IsEnabled = true;
+        parameterAutoClose.Unchecked += (_, _) => parameterSeconds.IsEnabled = false;
+        Section(panel, "布局");
+        AddSlider(panel, "上下行间距", parameterSpacing, "增加参数行之间的距离", " px");
+        AddSlider(panel, "背景不透明度", parameterOpacity, "单独调整参数窗背景，文字保持清晰");
+        AddSlider(panel, "整体缩放", parameterScale, "缩放地图参数和关闭提示");
+        AddFontPicker(panel, parameterFonts);
+        parameterStyles = new(this, panel, ParameterAppearance.Labels, ParameterAppearance.DefaultFor);
+        parameterFonts.SelectionChanged += (_, _) => UpdatePreview();
+        foreach (var slider in new[] { parameterSeconds, parameterOpacity, parameterScale, parameterSpacing })
+            slider.ValueChanged += (_, _) => UpdatePreview();
+
         panel = AddPage("显示信息", "\uE890");
+        var display = AddOverlayTabs(panel);
+        displayParameterTab = display.ParameterTab;
+        BuildParameterFields(display.Parameters);
+        panel = display.Rewards;
         Label(panel, "开启要在悬浮窗中显示的项目");
         Note(panel, "按住左侧的拖动柄上下移动，调整悬浮窗和 OBS 的显示顺序。");
         var visibilityStyle = (Style)FindResource("VisibilitySwitch");
@@ -363,11 +406,13 @@ public sealed class SettingsWindow : Window
 
         AddKzPage();
 
+        shortcutPageIndex = pages.Count;
         panel = AddPage("快捷键", "\uE765");
         Label(panel, "全局快捷键");
-        var tip = OverlayWindow.Text("点击输入框后，直接按下新的组合键。", 11, "#A1A1AA");
+        var tip = OverlayWindow.Text("点击输入框后按单键或组合键。单键会在整个桌面生效，建议避开常用输入键。", 11, "#A1A1AA");
+        tip.TextWrapping = TextWrapping.Wrap;
         tip.Margin = new Thickness(0, 0, 0, 9); panel.Children.Add(tip);
-        string[] labels = { "显示 / 隐藏", "拖动 / 锁定", "打开设置", "提高推断关卡", "降低推断关卡" };
+        string[] labels = { "显示 / 隐藏奖励与 KZ", "拖动 / 锁定奖励与 KZ", "打开设置", "显示 / 关闭地图参数", "拖动 / 锁定地图参数", "提高推断关卡", "降低推断关卡" };
         for (int i = 0; i < shortcuts.Length; i++)
         {
             var row = new Grid { Margin = new Thickness(0, 0, 0, 9) };
@@ -379,18 +424,20 @@ public sealed class SettingsWindow : Window
             StyleTextBox(box);
             box.PreviewKeyDown += (_, e) =>
             {
-                if (e.Key == Key.Tab) return;
                 e.Handled = true;
+                if (Shortcut.IsModifier(Shortcut.EventKey(e))) return;
                 string? value = Shortcut.FromEvent(e);
                 if (value is not null) { box.Text = value; SetError(""); UpdatePreview(); }
+                else SetError("此键无法绑定。F12 为系统保留键。");
             };
             shortcuts[i] = box;
             Grid.SetColumn(box, 1); row.Children.Add(box); panel.Children.Add(row);
         }
-        var shortcutNote = OverlayWindow.Text("支持 Ctrl / Alt / Shift 加字母、数字、功能键或 = / -。关卡快捷键仅用于 CS2 GSI 的比分推断。", 10, "#A1A1AA");
+        var shortcutNote = OverlayWindow.Text("支持小键盘、方向键、标点、功能键等，可搭配 Ctrl / Alt / Shift / Win。系统保留键（如 F12）不可用。关卡快捷键仅用于 GSI 比分推断。", 11, "#A1A1AA");
         shortcutNote.TextWrapping = TextWrapping.Wrap;
         shortcutNote.Margin = new Thickness(0, 1, 0, 15); panel.Children.Add(shortcutNote);
-        Note(panel, "快捷键对整个桌面生效。系统托盘始终提供显示、拖动、设置及选择文件的入口。");
+        Label(panel, "地图参数");
+        panel.Children.Add(CreateSwitchRow("进服或切图时自动显示地图参数", autoShowMapParameters, new Thickness(0, 0, 0, 6)));
         AddConfigurationPage();
         gsiStatus.Margin = new Thickness(11, 0, 0, 8);
         sidebarFooter.Children.Add(gsiStatus);
@@ -416,6 +463,89 @@ public sealed class SettingsWindow : Window
         var initial = currentSettings();
         LoadEditor(initial);
         SelectPage(initial.MapSource == MapSource.Broadcast && BroadcastReader.Read(initial.BroadcastPath).FileUnavailable ? 0 : 1);
+    }
+
+    private (StackPanel Rewards, StackPanel Parameters, RadioButton RewardTab, RadioButton ParameterTab) AddOverlayTabs(StackPanel page)
+    {
+        int index = pages.Count - 1;
+        var group = "OverlayTabs" + index;
+        var rewards = Option("奖励与 KZ 悬浮窗", group);
+        var parameters = Option("地图参数悬浮窗", group);
+        page.Children.Add(new UniformGrid
+        {
+            Rows = 1, Margin = new Thickness(0, 0, 0, 16), Children = { rewards, parameters }
+        });
+        var rewardPanel = new StackPanel();
+        var parameterPanel = new StackPanel { Visibility = Visibility.Collapsed };
+        page.Children.Add(rewardPanel);
+        page.Children.Add(parameterPanel);
+        rewards.IsChecked = true;
+        rewards.Checked += (_, _) => Switch(false);
+        parameters.Checked += (_, _) => Switch(true);
+        return (rewardPanel, parameterPanel, rewards, parameters);
+
+        void Switch(bool showParameters)
+        {
+            rewardPanel.Visibility = showParameters ? Visibility.Collapsed : Visibility.Visible;
+            parameterPanel.Visibility = showParameters ? Visibility.Visible : Visibility.Collapsed;
+            SelectPage(index);
+            pages[index].Page.ScrollToTop();
+        }
+    }
+
+    private void BuildParameterFields(StackPanel panel)
+    {
+        var actions = new WrapPanel { Margin = new Thickness(0, 0, 0, 14) };
+        actions.Children.Add(Button("显示全部", () => ShowOnly(null), false));
+        actions.Children.Add(Button("仅基础参数", () => ShowOnly(ParameterItem.Basic), false));
+        actions.Children.Add(Button("仅僵尸技能", () => ShowOnly(ParameterItem.Skills), false));
+        panel.Children.Add(actions);
+        AddGroup("基础参数", ParameterItem.Basic.Select(item => (item.Field, item.Label)));
+        AddGroup("僵尸技能", ParameterItem.Skills.Select(item => (item.Field, item.Label)));
+        AddGroup("窗口信息", new[]
+        {
+            (ParameterField.Heading, "窗口标题"), (ParameterField.Map, "地图名称"),
+            (ParameterField.Source, "配置来源"), (ParameterField.Sections, "分组标题"),
+            (ParameterField.ArmorNote, "满甲伤害估算说明")
+        });
+
+        void AddGroup(string name, IEnumerable<(ParameterField Field, string Label)> items)
+        {
+            Label(panel, name);
+            var group = new UniformGrid { Columns = 2, Margin = new Thickness(0, 0, 0, 12) };
+            foreach (var (field, label) in items)
+            {
+                var check = new CheckBox { Content = label, Style = (Style)FindResource("VisibilitySwitch"), MinHeight = 34 };
+                check.Checked += (_, _) => Changed();
+                check.Unchecked += (_, _) => Changed();
+                parameterFields.Add(field, check);
+                group.Children.Add(check);
+            }
+            panel.Children.Add(group);
+        }
+
+        void Changed()
+        {
+            parameterFields[ParameterField.ArmorNote].IsEnabled = parameterFields[ParameterField.ArmoredDamage].IsChecked == true;
+            if (loadingSettings) return;
+            saved.Text = "";
+            UpdateParameterPreview();
+        }
+
+        void ShowOnly(ParameterItem[]? group)
+        {
+            loadingSettings = true;
+            try
+            {
+                if (group is null)
+                    foreach (var check in parameterFields.Values) check.IsChecked = true;
+                else
+                    foreach (var item in ParameterItem.Basic.Concat(ParameterItem.Skills))
+                        parameterFields[item.Field].IsChecked = group.Contains(item);
+            }
+            finally { loadingSettings = false; }
+            Changed();
+        }
     }
 
     private void AddKzPage()
@@ -695,6 +825,7 @@ public sealed class SettingsWindow : Window
         autoUpdateDays.IsEnabled = autoUpdate.IsChecked == true;
         obsEnabled.IsChecked = next.ObsEnabled;
         kzEnabled.IsChecked = next.KzEnabled;
+        autoShowMapParameters.IsChecked = next.AutoShowMapParameters;
         kzMode.SelectedValue = next.KzMode;
         kzMode.IsEnabled = next.KzEnabled;
         var hotkeys = next.Hotkeys;
@@ -708,14 +839,22 @@ public sealed class SettingsWindow : Window
         displayRows.Children.Clear();
         foreach (var field in next.DisplayOrder) displayRows.Children.Add(sortableRows[field]);
         foreach (var (field, check) in displayFields) check.IsChecked = !next.Hides(field);
-        styleDrafts.Clear();
-        foreach (var (field, style) in next.FieldTextStyles) styleDrafts[field] = TextStyleDraft.FromStyle(style);
-        styleDrafts[OverlayField.None] = TextStyleDraft.FromStyle(next.GlobalTextStyle);
+        rewardStyles.Load(next.FieldTextStyles, next.GlobalTextStyle);
+        var appearance = next.MapParametersAppearance;
+        parameterAutoClose.IsChecked = next.AutoCloseMapParameters;
+        parameterSeconds.IsEnabled = next.AutoCloseMapParameters;
+        parameterSeconds.Value = next.MapParametersCloseSeconds;
+        parameterOpacity.Value = appearance.BackgroundOpacity * 100;
+        parameterScale.Value = appearance.Scale * 100;
+        parameterSpacing.Value = appearance.RowSpacing;
+        parameterFonts.SelectedValue = FontCatalog.Resolve(appearance.FontFamily).Source;
+        parameterStyles.Load(appearance.Styles);
+        foreach (var (field, check) in parameterFields) check.IsChecked = appearance.Shows(field);
+        parameterFields[ParameterField.ArmorNote].IsEnabled = appearance.Shows(ParameterField.ArmoredDamage);
         kzColorDrafts.Clear();
         foreach (var (token, color) in next.KzTextColors) kzColorDrafts[token] = color;
         kzColorTargets.SelectedItem ??= "T1";
         kzColorValue.Text = kzColorDrafts.GetValueOrDefault((string)kzColorTargets.SelectedItem, "");
-        SelectTextTarget(textTarget);
         loadingSettings = false;
         OnMapSourceChanged();
     }
@@ -776,9 +915,9 @@ public sealed class SettingsWindow : Window
         title.Margin = new Thickness(0, 16, 0, 8);
         (string Version, string Summary)[] releases =
         [
+            ("1.4.0.1", "按 Alt+O 查看 ZE 地图参数，Alt+N 拖动或锁定参数窗。奖励和 KZ 窗默认改用 Alt+M 拖动。参数窗可独立设置外观、显示项、自动显示和定时关闭。"),
             ("1.3.0.1", "新增 KZ 地图探测、路线 Tier 和「非全球图」提示。悬浮窗和 OBS 随地图自动切换 ZE 奖励或 KZ 难度与模式，支持独立设置各个 Tier 和模式的文字颜色。"),
-            ("1.2.5.3", "「关于」新增最近三个版本的更新摘要，并突出显示当前版本。"),
-            ("1.2.5.2", "新增自动更新和发布说明。改进地图与关卡来源、文字样式和拖动排序，修复悬浮窗拖动时的位置偏移。")
+            ("1.2.5.3", "「关于」新增最近三个版本的更新摘要，并突出显示当前版本。")
         ];
         foreach (var (version, summary) in releases)
         {
@@ -905,87 +1044,16 @@ public sealed class SettingsWindow : Window
         }
     }
 
-    private void BuildTextStyleEditor(StackPanel panel)
+    private void AddFontPicker(StackPanel panel, ComboBox fonts)
     {
-        Section(panel, "文字样式");
-        textTargets.MinHeight = 34;
-        textTargets.Items.Add(new ComboBoxItem { Tag = OverlayField.None, Content = GlobalTextLabel });
-        foreach (var (field, name) in OverlayTypography.Labels)
-            if (field is not (OverlayField.KzDifficulty or OverlayField.KzMode))
-                textTargets.Items.Add(new ComboBoxItem { Tag = field, Content = name });
-        AutomationProperties.SetName(textTargets, "应用到");
-        textTargets.SelectionChanged += (_, _) =>
-        {
-            if (textTargets.SelectedValue is OverlayField field) SelectTextTarget(field);
-        };
-        AddTextStyleRow(panel, "应用到", textTargets);
-
-        var decrease = Button("A−", () => AdjustSize(-1), false);
-        var increase = Button("A＋", () => AdjustSize(1), false);
-        decrease.Padding = increase.Padding = new Thickness(6, 4, 6, 4);
-        AutomationProperties.SetName(decrease, "减小字号");
-        AutomationProperties.SetName(increase, "增大字号");
-        StyleTextBox(textSize);
-        textSize.Width = 58;
-        textSize.ToolTip = $"字号 {OverlayTextStyle.MinSize}～{OverlayTextStyle.MaxSize}";
-        textSize.HorizontalContentAlignment = HorizontalAlignment.Center;
-        AutomationProperties.SetName(textSize, "字号");
-        textSize.PreviewKeyDown += (_, e) =>
-        {
-            if (e.Key is not (Key.Up or Key.Down)) return;
-            AdjustSize(e.Key == Key.Up ? 1 : -1);
-            e.Handled = true;
-        };
-        var sizeInput = new Grid { Margin = new Thickness(0, 0, 8, 0) };
-        textSizePlaceholder.HorizontalAlignment = HorizontalAlignment.Center;
-        textSizePlaceholder.IsHitTestVisible = false;
-        sizeInput.Children.Add(textSize);
-        sizeInput.Children.Add(textSizePlaceholder);
-        resetTextSize = Button(UseGlobalTextLabel, () => textSize.Text = "", false);
-        resetTextSize.Margin = new Thickness(0);
-        resetTextSize.Padding = new Thickness(8, 6, 8, 6);
-        AddTextStyleRow(panel, "字号", decrease, sizeInput, increase, resetTextSize);
-
-        StyleTextBox(textColor);
-        textColor.Width = 80;
-        textColor.ToolTip = "#RRGGBB";
-        AutomationProperties.SetName(textColor, "自定义十六进制颜色");
-        var colorInput = new Grid { Margin = new Thickness(0, 0, 8, 0) };
-        var colorPlaceholder = OverlayWindow.Text("#RRGGBB", 11, "#A1A1AA");
-        colorPlaceholder.HorizontalAlignment = HorizontalAlignment.Center;
-        colorPlaceholder.IsHitTestVisible = false;
-        colorInput.Children.Add(textColor);
-        colorInput.Children.Add(colorPlaceholder);
-        resetTextColor = Button(UseGlobalTextLabel, () => textColor.Text = "", false);
-        resetTextColor.Margin = new Thickness(0);
-        resetTextColor.Padding = resetTextSize.Padding;
-        var pickColor = Button("选色…", PickTextColor, false);
-        pickColor.Padding = resetTextColor.Padding;
-        AddTextStyleRow(panel, "文字颜色", colorInput, pickColor, resetTextColor);
-        panel.Children.Add(BuildColorPalette(textColor, swatches, "TextColor"));
-
-        textWeight.MinHeight = 34;
-        AutomationProperties.SetName(textWeight, "字重");
-        foreach (var (value, name) in OverlayTextStyle.Weights)
-        {
-            textWeight.Items.Add(new ComboBoxItem
-            {
-                Content = name, FontWeight = FontWeight.FromOpenTypeWeight(value ?? 400)
-            });
-        }
-        AddTextStyleRow(panel, "字重", textWeight);
-        var resetStyle = Button("清除所选项样式", () => LoadTextStyle(TextStyleDraft.Empty), false);
-        resetStyle.HorizontalAlignment = HorizontalAlignment.Right;
-        resetStyle.Margin = new Thickness(0);
-        panel.Children.Add(resetStyle);
-
-        textSize.TextChanged += (_, _) => StoreTextDraft();
-        textColor.TextChanged += (_, _) =>
-        {
-            colorPlaceholder.Visibility = string.IsNullOrWhiteSpace(textColor.Text) ? Visibility.Visible : Visibility.Collapsed;
-            StoreTextDraft();
-        };
-        textWeight.SelectionChanged += (_, _) => StoreTextDraft();
+        Label(panel, "悬浮窗字体");
+        fonts.ItemsSource = FontCatalog.Installed;
+        fonts.ItemTemplate = (DataTemplate)FindResource("FontOptionLabel");
+        TextSearch.SetTextPath(fonts, nameof(FontOption.DisplayName));
+        fonts.SelectedValuePath = nameof(FontOption.Name);
+        fonts.Padding = new Thickness(8, 6, 8, 6); fonts.FontSize = 14;
+        fonts.MaxDropDownHeight = 300; fonts.IsTextSearchEnabled = true;
+        panel.Children.Add(fonts);
     }
 
     private void BuildKzColorEditor(StackPanel panel)
@@ -1071,72 +1139,31 @@ public sealed class SettingsWindow : Window
         panel.Children.Add(row);
     }
 
-    private void SelectTextTarget(OverlayField field)
-    {
-        if (!Equals(textTargets.SelectedValue, field))
-        {
-            textTargets.SelectedValue = field;
-            return;
-        }
-        textTarget = field;
-        LoadTextStyle(styleDrafts.GetValueOrDefault(field, TextStyleDraft.Empty));
-    }
-
-    private void LoadTextStyle(TextStyleDraft draft)
-    {
-        loadingTextStyle = true;
-        string fallback = textTarget == OverlayField.None ? UseDefaultTextLabel : UseGlobalTextLabel;
-        resetTextSize.Content = resetTextColor.Content = fallback;
-        AutomationProperties.SetName(resetTextSize, "字号 · " + fallback);
-        AutomationProperties.SetName(resetTextColor, "文字颜色 · " + fallback);
-        textWeight.SelectedIndex = -1;
-        ((ComboBoxItem)textWeight.Items[0]).Content = fallback;
-        textWeight.SelectedIndex = draft.WeightIndex;
-        textSize.Text = draft.Size;
-        textColor.Text = draft.Color;
-        loadingTextStyle = false;
-        StoreTextDraft();
-    }
-
-    private void StoreTextDraft()
-    {
-        if (loadingTextStyle) return;
-        var draft = new TextStyleDraft(textSize.Text, textColor.Text, Math.Max(0, textWeight.SelectedIndex));
-        styleDrafts[textTarget] = draft;
-        textSizePlaceholder.Visibility = string.IsNullOrWhiteSpace(draft.Size) ? Visibility.Visible : Visibility.Collapsed;
-        textSizePlaceholder.Text = textTarget == OverlayField.None ? "默认" : EffectiveTextStyle().Size?.ToString(CultureInfo.CurrentCulture);
-        string selected = draft.Color.Trim().ToUpperInvariant();
-        foreach (var entry in swatches) entry.Value.IsChecked = entry.Key == selected;
-        UpdatePreview();
-    }
-
-    private OverlayTextStyle EffectiveTextStyle()
-    {
-        var global = styleDrafts[OverlayField.None].GetStyle(out _);
-        return styleDrafts[textTarget].GetStyle(out _).WithFallback(global).WithFallback(OverlayTypography.DefaultFor(textTarget));
-    }
-
-    private void AdjustSize(int step)
-    {
-        double size = Math.Clamp(EffectiveTextStyle().Size!.Value + step, OverlayTextStyle.MinSize, OverlayTextStyle.MaxSize);
-        textSize.Text = size.ToString(CultureInfo.CurrentCulture);
-    }
-
     private void UpdatePreview()
     {
         if (loadingSettings) return;
         saved.Text = "";
         var draft = ReadAppearance();
-        foreach (var (field, textDraft) in styleDrafts)
-        {
-            var style = textDraft.GetStyle(out _);
-            if (field == OverlayField.None) draft.GlobalTextStyle = style;
-            else draft.FieldTextStyles[field] = style;
-        }
-        preview.Update(draft, textTarget);
+        preview.Update(draft, rewardStyles.Target);
+        if (parameterPane.Visibility == Visibility.Visible) UpdateParameterPreview();
     }
 
-    private void PickTextColor() => PickTextColor(textColor, EffectiveTextStyle().Color!);
+    private ParameterAppearance ReadParameterAppearance() => new()
+    {
+        FontFamily = (parameterFonts.SelectedItem as FontOption)?.Name ?? FontCatalog.DefaultName,
+        Scale = parameterScale.Value / 100,
+        BackgroundOpacity = parameterOpacity.Value / 100,
+        RowSpacing = (int)parameterSpacing.Value,
+        HiddenFields = parameterFields.Where(entry => entry.Value.IsChecked != true)
+            .Aggregate(ParameterField.None, (fields, entry) => fields | entry.Key),
+        Styles = parameterStyles.Read()
+    };
+
+    private void UpdateParameterPreview()
+    {
+        var map = RewardCard.Sample.Map;
+        parameterPreview.Child = MapParameterWindow.CreateCard(map, MapParameterRepository.Local(map, "演示"), shortcuts[3].Text, ReadParameterAppearance());
+    }
 
     private void PickTextColor(TextBox input, string fallback)
     {
@@ -1151,56 +1178,6 @@ public sealed class SettingsWindow : Window
         picker.Left = Left + origin.X + Math.Max(0, (editor.ActualWidth - picker.Width) / 2);
         picker.Top = Top + origin.Y + Math.Max(0, (editor.ActualHeight - picker.Height) / 2);
         input.Text = picker.ShowDialog() == true ? picker.SelectedHex : original;
-    }
-
-    private bool TrySaveTextStyles(Settings next)
-    {
-        next.FieldTextStyles.Clear();
-        foreach (var (field, draft) in styleDrafts)
-        {
-            var style = draft.GetStyle(out var message);
-            if (message is not null)
-            {
-                SelectPage(1);
-                SelectTextTarget(field);
-                string target = field == OverlayField.None ? GlobalTextLabel : OverlayTypography.Labels[field];
-                SetError(target + "：" + message);
-                textSize.BringIntoView();
-                return false;
-            }
-            if (field == OverlayField.None) next.GlobalTextStyle = style;
-            else if (style.Size.HasValue || style.Color is not null || style.Weight.HasValue) next.FieldTextStyles.Add(field, style);
-        }
-        return true;
-    }
-
-    private sealed record TextStyleDraft(string Size, string Color, int WeightIndex)
-    {
-        internal static TextStyleDraft Empty { get; } = new("", "", 0);
-
-        internal static TextStyleDraft FromStyle(OverlayTextStyle style) => new(
-            style.Size?.ToString(CultureInfo.CurrentCulture) ?? "", style.Color ?? "",
-            Math.Max(0, Array.FindIndex(OverlayTextStyle.Weights, option => option.Value == style.Weight)));
-
-        internal OverlayTextStyle GetStyle(out string? error)
-        {
-            double? size = null;
-            string? color = null;
-            error = null;
-            if (!string.IsNullOrWhiteSpace(Size))
-            {
-                if (double.TryParse(Size, NumberStyles.Float, CultureInfo.CurrentCulture, out var value) && OverlayTextStyle.IsValidSize(value))
-                    size = value;
-                else error = "字号请输入 8～64 之间的数字，或留空。";
-            }
-            if (!string.IsNullOrWhiteSpace(Color))
-            {
-                var hex = Color.Trim();
-                if (OverlayTextStyle.IsValidColor(hex)) color = hex.ToUpperInvariant();
-                else error ??= "颜色请输入 #RRGGBB 或通过选色按钮设置。";
-            }
-            return new(size, color, OverlayTextStyle.Weights[WeightIndex].Value);
-        }
     }
 
     private StackPanel AddPage(string label, string glyph, Panel? navigationHost = null)
@@ -1267,7 +1244,13 @@ public sealed class SettingsWindow : Window
         bool about = button.Parent == sidebarFooter;
         bool kz = index == kzPageIndex;
         rightPane.Visibility = about ? Visibility.Collapsed : Visibility.Visible;
-        preview.Visibility = integration.Visibility = kz ? Visibility.Collapsed : Visibility.Visible;
+        bool parameterEditor = (index == 1 && parameterTab.IsChecked == true) ||
+            (index == 2 && displayParameterTab.IsChecked == true);
+        bool showParameters = index == shortcutPageIndex || parameterEditor;
+        preview.Visibility = kz || showParameters ? Visibility.Collapsed : Visibility.Visible;
+        integration.Visibility = kz || parameterEditor ? Visibility.Collapsed : Visibility.Visible;
+        parameterPane.Visibility = showParameters ? Visibility.Visible : Visibility.Collapsed;
+        if (showParameters) UpdateParameterPreview();
         kzMapPanel.Visibility = kz ? Visibility.Visible : Visibility.Collapsed;
         Grid.SetColumnSpan(editor, about ? 2 : 1);
     }
@@ -1502,12 +1485,17 @@ public sealed class SettingsWindow : Window
         {
             if (color.Length == 0 || OverlayTextStyle.IsValidColor(color)) continue;
             SelectPage(1);
+            rewardTab.IsChecked = true;
             kzColorTargets.SelectedItem = token;
             kzColorValue.BringIntoView();
             SetError($"{token} 的颜色请输入 #RRGGBB 或使用选色按钮。");
             return;
         }
-        if (!TrySaveTextStyles(next)) return;
+        if (!rewardStyles.Validate(() => { SelectPage(1); rewardTab.IsChecked = true; }) ||
+            !parameterStyles.Validate(() => { SelectPage(1); parameterTab.IsChecked = true; })) return;
+        next.AutoCloseMapParameters = parameterAutoClose.IsChecked == true;
+        next.MapParametersCloseSeconds = (int)parameterSeconds.Value;
+        next.MapParametersAppearance = ReadParameterAppearance();
         next.BroadcastPath = selectedPath;
         next.PollIntervalMilliseconds = milliseconds;
         next.RewardRefreshMinutes = minutes;
@@ -1522,14 +1510,20 @@ public sealed class SettingsWindow : Window
     private Settings ReadAppearance()
     {
         var draft = currentSettings().Copy();
+        draft.FieldTextStyles = rewardStyles.Read();
+        draft.FieldTextStyles.Remove(OverlayField.None, out var global);
+        draft.GlobalTextStyle = global ?? new();
         draft.MapSource = UsesGsi ? MapSource.Gsi : MapSource.Broadcast;
         draft.IsSvip = isSvip.IsChecked == true;
         draft.UseNativeDamage = useNativeDamage.IsChecked == true;
         draft.ToggleHotkey = shortcuts[0].Text;
         draft.MoveHotkey = shortcuts[1].Text;
         draft.SettingsHotkey = shortcuts[2].Text;
-        draft.StageUpHotkey = shortcuts[3].Text;
-        draft.StageDownHotkey = shortcuts[4].Text;
+        draft.MapParametersHotkey = shortcuts[3].Text;
+        draft.AutoShowMapParameters = autoShowMapParameters.IsChecked == true;
+        draft.MoveMapParametersHotkey = shortcuts[4].Text;
+        draft.StageUpHotkey = shortcuts[5].Text;
+        draft.StageDownHotkey = shortcuts[6].Text;
         draft.BackgroundOpacity = opacity.Value / 100;
         draft.Scale = scale.Value / 100;
         draft.RowSpacing = (int)rowSpacing.Value;
@@ -1554,6 +1548,18 @@ public sealed class SettingsWindow : Window
         error.Text = "";
         saved.Text = value;
     }
+    internal void PreviewParameterAppearance()
+    {
+        SelectPage(1);
+        parameterTab.IsChecked = true;
+    }
+
+    internal void PreviewParameterFields()
+    {
+        SelectPage(2);
+        displayParameterTab.IsChecked = true;
+    }
+
     internal int PageCount => pages.Count;
     internal void SelectPreviewTab(int index) => SelectPage(index);
 }

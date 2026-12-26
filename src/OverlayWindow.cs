@@ -27,6 +27,9 @@ public sealed class OverlayWindow : Window
     private TrayMenu? trayMenu;
     private System.Drawing.Icon? trayIcon;
     private SettingsWindow? settingsWindow;
+    private readonly MapParameterSession parameterSession = new();
+    private readonly DispatcherTimer parameterCloseTimer = new();
+    private MapParameterWindow? parameterWindow;
     internal AppUpdates? Updates { get; init; }
     internal int AutoUpdateDays => settings.AutoUpdateDays;
     internal Window UpdateDialogOwner => settingsWindow is { IsVisible: true, WindowState: not WindowState.Minimized } window ? window : this;
@@ -77,7 +80,8 @@ public sealed class OverlayWindow : Window
             CreateTray();
             if (!hotkeys.Apply(settings.Hotkeys, settings.ActiveHotkeyCount, out var error))
             {
-                if (settings.MapSource == MapSource.Gsi) hotkeys.Apply(settings.Hotkeys[..3], out _);
+                for (int count = Math.Min(5, settings.ActiveHotkeyCount - 1); count >= 3; count--)
+                    if (hotkeys.Apply(settings.Hotkeys[..count], out _)) break;
                 Dispatcher.BeginInvoke(() => { OpenSettings(); settingsWindow?.SetError(error); });
             }
             ApplyAppearance();
@@ -94,16 +98,21 @@ public sealed class OverlayWindow : Window
             if (!demo && interactiveSetup && inputUnavailable) OpenSettings();
         };
         timer.Tick += (_, _) => Tick();
+        parameterCloseTimer.Tick += (_, _) => DismissParameters();
         gsiStatusTimer.Tick += (_, _) =>
         {
             UpdateGsiStatus();
             UpdateKzMap();
+            if (gsi is not null && (this.settings.MapSource == MapSource.Gsi || IsCurrentKzMap()))
+                UpdateParameters(gsi.Read(""));
         };
         Closing += (_, e) => { if (!quitting) { e.Cancel = true; Hide(); } };
         Closed += (_, _) =>
         {
             timer.Stop();
             gsiStatusTimer.Stop();
+            parameterCloseTimer.Stop();
+            parameterWindow?.Close();
             hotkeys?.Dispose();
             tray?.Dispose();
             trayMenu?.Dispose();
@@ -167,11 +176,17 @@ public sealed class OverlayWindow : Window
         if (quitting) return;
         if (demo)
         {
+            if (parameterSession.Visible) UpdateParameters(new(RewardCard.Sample.Map, "", null, "", ""));
             Render(RewardCard.Sample);
             return;
         }
-        if (IsCurrentKzMap()) return;
+        if (IsCurrentKzMap())
+        {
+            UpdateParameters(gsi!.Read(""));
+            return;
+        }
         var broadcast = ReadMap();
+        UpdateParameters(broadcast);
         var data = rewards.GetLastResult(broadcast.Map);
         bool mapChanged = identity != broadcast.Identity;
         if (mapChanged && data is null && broadcast.CanFetchRewards)
@@ -414,6 +429,10 @@ public sealed class OverlayWindow : Window
         var lockState = trayMenu.AddAction("拖动悬浮窗", ToggleLock);
         trayMenu.AddAction("恢复悬浮窗位置", ResetPosition);
         trayMenu.AddDivider();
+        var parameters = trayMenu.AddAction("显示地图参数", ToggleParameters);
+        var parameterMove = trayMenu.AddAction("拖动地图参数窗", ToggleParameterMove);
+        trayMenu.AddAction("恢复地图参数窗位置", ResetParameterPosition);
+        trayMenu.AddDivider();
         trayMenu.AddAction("设置…", OpenSettings);
         trayMenu.AddAction(BroadcastFiles.SelectLabel, SelectBroadcastFile);
         trayMenu.AddAction("立即更新奖励", RefreshRewards);
@@ -422,6 +441,8 @@ public sealed class OverlayWindow : Window
         trayMenu.Opening += (_, _) =>
         {
             visibility.Text = IsVisible ? "隐藏悬浮窗" : "显示悬浮窗";
+            parameters.Text = parameterSession.Visible ? "关闭地图参数" : "显示地图参数";
+            parameterMove.Text = parameterWindow?.MoveEnabled == true ? "锁定地图参数窗" : "拖动地图参数窗";
             lockState.Text = settings.Locked ? "拖动悬浮窗" : "锁定悬浮窗";
         };
         tray.ContextMenuStrip = trayMenu;
@@ -430,12 +451,83 @@ public sealed class OverlayWindow : Window
 
     private void HandleHotkey(int id)
     {
-        if (id is >= 1 and <= 5 && settingsWindow?.CaptureRegisteredShortcut(settings.Hotkeys[id - 1]) == true) return;
+        if (id is >= 1 and <= 7 && settingsWindow?.CaptureRegisteredShortcut(settings.Hotkeys[id - 1]) == true) return;
         if (id == 1) ToggleVisibility();
         else if (id == 2) ToggleLock();
         else if (id == 3) OpenSettings();
-        else if (id == 4) AdjustStageOffset(1);
-        else if (id == 5) AdjustStageOffset(-1);
+        else if (id == 4) ToggleParameters();
+        else if (id == 5) ToggleParameterMove();
+        else if (id == 6) AdjustStageOffset(1);
+        else if (id == 7) AdjustStageOffset(-1);
+    }
+
+    private void ToggleParameters()
+    {
+        var game = demo ? new Broadcast(RewardCard.Sample.Map, "", null, "", "") :
+            IsCurrentKzMap() ? gsi!.Read("") : ReadMap();
+        UpdateParameters(game, toggle: true);
+    }
+
+    private string ParameterMoveShortcut => hotkeys?.RegisteredCount >= 5 ? settings.MoveMapParametersHotkey : "";
+
+    private void ToggleParameterMove()
+    {
+        if (!parameterSession.Visible) ToggleParameters();
+        if (parameterWindow is null) return;
+        parameterWindow.SetMoveMode(parameterWindow.MoveEnabled ? null : ParameterMoveShortcut);
+        ResetParameterTimer();
+    }
+
+    private void ResetParameterPosition()
+    {
+        settings.MapParametersPosition = null;
+        parameterWindow?.SetPosition(null);
+        if (!parameterSession.Visible) ToggleParameters();
+        SaveSettings();
+    }
+
+    private void UpdateParameters(Broadcast game, bool toggle = false)
+    {
+        // WPF can raise Loaded before SourceInitialized. Only consume the first map after registration.
+        if (hotkeys is null)
+        {
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { if (!quitting && hotkeys is not null) Tick(); });
+            return;
+        }
+        bool restartTimer = parameterSession.Update(game, settings.AutoShowMapParameters && hotkeys.RegisteredCount >= 4, toggle);
+        if (parameterSession.Visible)
+        {
+            if (parameterWindow is null)
+            {
+                parameterWindow = new MapParameterWindow();
+                parameterWindow.PositionSaved += position => { settings.MapParametersPosition = position; SaveSettings(); };
+                parameterWindow.LockRequested += ToggleParameterMove;
+                parameterWindow.Closing += (_, e) =>
+                {
+                    if (!quitting) { e.Cancel = true; DismissParameters(); }
+                };
+            }
+            parameterWindow.SetPosition(settings.MapParametersPosition);
+            if (parameterWindow.MoveEnabled) parameterWindow.SetMoveMode(ParameterMoveShortcut);
+            parameterWindow.Display(game, hotkeys.RegisteredCount >= 4 ? settings.MapParametersHotkey : "", demo, settings.MapParametersAppearance);
+            if (restartTimer) ResetParameterTimer();
+        }
+        else if (toggle) DismissParameters();
+    }
+
+    private void ResetParameterTimer()
+    {
+        parameterCloseTimer.Stop();
+        if (!parameterSession.Visible || parameterWindow?.MoveEnabled == true || !settings.AutoCloseMapParameters) return;
+        parameterCloseTimer.Interval = TimeSpan.FromSeconds(settings.MapParametersCloseSeconds);
+        parameterCloseTimer.Start();
+    }
+
+    private void DismissParameters()
+    {
+        parameterCloseTimer.Stop();
+        parameterSession.Dismiss();
+        parameterWindow?.Dismiss();
     }
     public void ToggleVisibility() { if (IsVisible) Hide(); else Show(); }
     public void ToggleLock()
@@ -501,6 +593,7 @@ public sealed class OverlayWindow : Window
             next.Left = settings.Left;
             next.Top = settings.Top;
             next.Locked = settings.Locked;
+            next.MapParametersPosition = settings.MapParametersPosition;
         }
         try { next.Save(directory); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException)
@@ -514,7 +607,11 @@ public sealed class OverlayWindow : Window
             ReleaseMouseCapture();
         }
         if (settings.MapSource != next.MapSource) lastDisplay = null;
+        bool timeoutChanged = settings.AutoCloseMapParameters != next.AutoCloseMapParameters ||
+            settings.MapParametersCloseSeconds != next.MapParametersCloseSeconds;
         settings = next;
+        parameterWindow?.SetPosition(settings.MapParametersPosition);
+        if (timeoutChanged) ResetParameterTimer();
         identity = ""; generation++;
         ApplyMapSource();
         UpdateKzMap();
@@ -564,6 +661,14 @@ public sealed class OverlayWindow : Window
         ApplyAppearance();
         Render(RewardCard.Sample);
         SaveVisual(card.Element, Path.Combine(output, "reward-preview.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var map = RewardCard.Sample.Map;
+        var parameters = MapParameterWindow.CreateCard(map, MapParameterRepository.Local(map, "演示"), settings.MapParametersHotkey, settings.MapParametersAppearance);
+        SaveVisual(parameters, Path.Combine(output, "map-parameters.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var moving = MapParameterWindow.CreateCard(map, MapParameterRepository.Local(map, "演示"), settings.MapParametersHotkey,
+            settings.MapParametersAppearance, settings.MoveMapParametersHotkey);
+        SaveVisual(moving, Path.Combine(output, "map-parameters-move.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
+        var template = MapParameterWindow.CreateCard("", MapParameterRepository.Local("", "未匹配"), settings.MapParametersHotkey, settings.MapParametersAppearance);
+        SaveVisual(template, Path.Combine(output, "map-template.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
         Render(DisplayInfo.Resolve(BroadcastReader.Parse("地图: fys_lobby_liyue"), null));
         SaveVisual(card.Element, Path.Combine(output, "unavailable-preview.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
         var settingsPreview = new SettingsWindow(() => settings, (_, _) => null, () => { }, () => { }, () => { }, _ => { });
@@ -576,6 +681,10 @@ public sealed class OverlayWindow : Window
             settingsPreview.SelectPreviewTab(i);
             SaveVisual(layout, Path.Combine(output, "settings-tab-" + i + ".png"), settingsSize);
         }
+        settingsPreview.PreviewParameterAppearance();
+        SaveVisual(layout, Path.Combine(output, "settings-parameters.png"), settingsSize);
+        settingsPreview.PreviewParameterFields();
+        SaveVisual(layout, Path.Combine(output, "settings-parameter-fields.png"), settingsSize);
         rewards.Dispose();
     }
 
@@ -584,6 +693,26 @@ public sealed class OverlayWindow : Window
         await System.Threading.Tasks.Task.Delay(1200);
         var handle = new WindowInteropHelper(this).Handle;
         bool initialLock = settings.Locked;
+        bool autoOpened = parameterWindow?.IsVisible == true;
+        if (autoOpened) HandleHotkey(4);
+        HandleHotkey(4);
+        await System.Threading.Tasks.Task.Delay(280);
+        var parameterStyles = Native.GetWindowLong(new WindowInteropHelper(parameterWindow!).Handle, -20);
+        bool parametersShown = parameterWindow!.IsVisible && parameterWindow.ActualWidth > 0 &&
+            (parameterStyles & 0x08000020) == 0x08000020 && settings.Locked == initialLock;
+        var popupHandle = new WindowInteropHelper(parameterWindow).Handle;
+        var popupOrigin = parameterWindow.PointToScreen(new Point());
+        HandleHotkey(5);
+        parameterWindow.UpdateLayout();
+        bool parameterDrag = parameterWindow.MoveEnabled && !parameterCloseTimer.IsEnabled &&
+            (Native.GetWindowLong(popupHandle, -20) & 0x20) == 0 && parameterWindow.PointToScreen(new Point()) == popupOrigin;
+        HandleHotkey(5);
+        parameterWindow.UpdateLayout();
+        parameterDrag &= !parameterWindow.MoveEnabled && (Native.GetWindowLong(popupHandle, -20) & 0x08000020) == 0x08000020 &&
+            settings.Locked == initialLock && parameterCloseTimer.IsEnabled == settings.AutoCloseMapParameters;
+        HandleHotkey(4);
+        await System.Threading.Tasks.Task.Delay(280);
+        bool parametersClosed = !parameterWindow.IsVisible && settings.Locked == initialLock;
         if (!initialLock) ToggleLock();
         var lockedStyles = Native.GetWindowLong(handle, -20);
         bool locked = (lockedStyles & 0x20) != 0 && (lockedStyles & 0x08000000) != 0;
@@ -637,7 +766,9 @@ public sealed class OverlayWindow : Window
         ApplySettings(originalSettings);
         OpenSettings();
         bool displayReorders = settingsWindow!.SmokeTestDisplayReorder();
-        var report = new { HotkeysRegistered = hotkeys?.RegisteredCount, LockedClickThrough = locked, UnlockedMouse = unlocked, RewardDragBoundsMatch = rewardDragBoundsMatch, UnavailableDragBoundsMatch = unavailableDragBoundsMatch, HideWorks = hidden, ShowWorks = shown, PositionPersists = moved, DisplayReorders = displayReorders, MissingFileActionAvailable = missingFileAction, CustomSettingsAccepted = applyError is null, UpdateIntervalsApplied = intervalsApplied, CustomFontAppliedToTextAndNumbers = fontApplied, TypographyOverridesApplied = typographyApplied, InformationHiddenIndependently = fieldsHidden, UnavailableMessageRetained = unavailableRetained, Display = lastDisplay };
+        var report = new { HotkeysRegistered = hotkeys?.RegisteredCount, ParametersAutoOpened = autoOpened,
+            ParametersShownClickThrough = parametersShown, ParameterMoveAndLock = parameterDrag, ParametersClosed = parametersClosed,
+            LockedClickThrough = locked, UnlockedMouse = unlocked, RewardDragBoundsMatch = rewardDragBoundsMatch, UnavailableDragBoundsMatch = unavailableDragBoundsMatch, HideWorks = hidden, ShowWorks = shown, PositionPersists = moved, DisplayReorders = displayReorders, MissingFileActionAvailable = missingFileAction, CustomSettingsAccepted = applyError is null, UpdateIntervalsApplied = intervalsApplied, CustomFontAppliedToTextAndNumbers = fontApplied, TypographyOverridesApplied = typographyApplied, InformationHiddenIndependently = fieldsHidden, UnavailableMessageRetained = unavailableRetained, Display = lastDisplay };
         File.WriteAllText(output, System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));
         SaveVisual(card.Element, Path.ChangeExtension(output, ".png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
         Quit();
