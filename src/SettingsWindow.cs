@@ -506,7 +506,7 @@ public sealed partial class SettingsWindow : Window
         {
             (ParameterField.Heading, "窗口标题"), (ParameterField.Map, "地图名称"),
             (ParameterField.Source, "配置来源"), (ParameterField.Sections, "分组标题"),
-            (ParameterField.ArmorNote, "满甲伤害估算说明")
+            (ParameterField.ArmorNote, "满甲伤害估算说明"), (ParameterField.CloseHint, "底部关闭提示")
         });
 
         void AddGroup(string name, IEnumerable<(ParameterField Field, string Label)> items)
@@ -915,9 +915,9 @@ public sealed partial class SettingsWindow : Window
         title.Margin = new Thickness(0, 16, 0, 8);
         (string Version, string Summary)[] releases =
         [
+            ("1.4.1.0", "地图参数窗新增「底部关闭提示」开关。隐藏提示后，窗口会自动缩短，关闭快捷键仍然有效。"),
             ("1.4.0.1", "按 Alt+O 查看 ZE 地图参数，Alt+N 拖动或锁定参数窗。奖励和 KZ 窗默认改用 Alt+M 拖动。参数窗可独立设置外观、显示项、自动显示和定时关闭。"),
-            ("1.3.0.1", "新增 KZ 地图探测、路线 Tier 和「非全球图」提示。悬浮窗和 OBS 随地图自动切换 ZE 奖励或 KZ 难度与模式，支持独立设置各个 Tier 和模式的文字颜色。"),
-            ("1.2.5.3", "「关于」新增最近三个版本的更新摘要，并突出显示当前版本。")
+            ("1.3.0.1", "新增 KZ 地图探测、路线 Tier 和「非全球图」提示。悬浮窗和 OBS 随地图自动切换 ZE 奖励或 KZ 难度与模式，支持独立设置各个 Tier 和模式的文字颜色。")
         ];
         foreach (var (version, summary) in releases)
         {

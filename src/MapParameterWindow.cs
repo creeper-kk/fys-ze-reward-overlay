@@ -252,19 +252,22 @@ internal sealed class MapParameterWindow : Window
             return new Viewbox { StretchDirection = StretchDirection.DownOnly, Child = hint };
         }
 
-        // Preserve the normal footer height when a long key combination shrinks the move hint.
-        var closeHint = Hint(false);
-        var hints = new Grid { Children = { closeHint } };
-        if (moveShortcut is not null)
+        if (style.Shows(ParameterField.CloseHint))
         {
-            closeHint.Visibility = Visibility.Hidden;
-            hints.Children.Add(Hint(true));
+            // Preserve the normal footer height when a long key combination shrinks the move hint.
+            var closeHint = Hint(false);
+            var hints = new Grid { Children = { closeHint } };
+            if (moveShortcut is not null)
+            {
+                closeHint.Visibility = Visibility.Hidden;
+                hints.Children.Add(Hint(true));
+            }
+            panel.Children.Add(new Border
+            {
+                Background = BackgroundBrush("#263A32"), CornerRadius = new CornerRadius(9), Padding = new Thickness(0, 10, 0, 10),
+                Margin = new Thickness(0, panel.Children.Count > 0 ? 18 : 0, 0, 0), Child = hints
+            });
         }
-        panel.Children.Add(new Border
-        {
-            Background = BackgroundBrush("#263A32"), CornerRadius = new CornerRadius(9), Padding = new Thickness(0, 10, 0, 10),
-            Margin = new Thickness(0, panel.Children.Count > 0 ? 18 : 0, 0, 0), Child = hints
-        });
         var bodySize = Math.Max(style.Style(ParameterText.Label).Size!.Value, style.Style(ParameterText.Value).Size!.Value);
         var card = new Border
         {

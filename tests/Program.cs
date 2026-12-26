@@ -249,12 +249,12 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
     Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
         "the final KZ release supersedes the preview build");
-    Check(ReleaseCheck.LocalVersion == "1.4.0.1" &&
-        ReleaseCheck.TryCompare("v1.4.0.1", "1.3.0.1", out int parameterOrder) && parameterOrder > 0 &&
-        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.0.1" } bundledParameters &&
-        bundledParameters.Notes.Contains("地图参数") && bundledParameters.Notes.Contains("Alt+N") &&
-        ReleaseCheck.GetBundledRelease("1.3.0.1") is null,
-        "the map parameter release ships its own offline announcement and supersedes the KZ release");
+    Check(ReleaseCheck.LocalVersion == "1.4.1.0" &&
+        ReleaseCheck.TryCompare("v1.4.1.0", "1.4.0.1", out int parameterOrder) && parameterOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.1.0" } bundledParameters &&
+        bundledParameters.Notes.Contains("底部关闭提示") && bundledParameters.Notes.Contains("Alt+O") &&
+        ReleaseCheck.GetBundledRelease("1.4.0.1") is null,
+        "the optional close hint release ships its own offline announcement and supersedes the previous version");
     releaseHandler.Status = HttpStatusCode.OK;
     releaseHandler.Body = """{"tag_name":"latest"}""";
     bool invalidRelease = false;
@@ -471,7 +471,7 @@ try
     parameterSettings.MapParametersAppearance = new()
     {
         FontFamily = "Consolas", Scale = 1.3, BackgroundOpacity = 0.45, RowSpacing = 7,
-        HiddenFields = ParameterField.Source | ParameterField.Knockback | ParameterField.ArmoredDamage,
+        HiddenFields = ParameterField.Source | ParameterField.Knockback | ParameterField.ArmoredDamage | ParameterField.CloseHint,
         Styles = new()
         {
             [ParameterText.Global] = new(Color: "#33aaee", Weight: 700),
@@ -481,6 +481,9 @@ try
     };
     parameterSettings.Export(parameterPath);
     var parameterImport = Settings.Import(parameterPath);
+    Check(defaultSettings.MapParametersAppearance.Shows(ParameterField.CloseHint) &&
+        !parameterImport.MapParametersAppearance.Shows(ParameterField.CloseHint),
+        "map close hint is visible by default and can be hidden across export and import");
     Check(parameterImport is { AutoCloseMapParameters: true, MapParametersCloseSeconds: 5 } &&
         parameterImport.MapParametersAppearance is { FontFamily: "Consolas", Scale: 1.3, BackgroundOpacity: 0.45, RowSpacing: 7 } &&
         parameterImport.MapParametersAppearance.Style(ParameterText.Value) == new OverlayTextStyle(21, "#33AAEE", 700) &&

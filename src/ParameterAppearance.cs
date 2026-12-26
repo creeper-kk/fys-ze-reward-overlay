@@ -16,7 +16,7 @@ public enum ParameterField
     Knockback = 32, FallDamage = 64, Cash = 128, MotherRatio = 256, RandomInfection = 512,
     Hunter = 1024, Faster = 2048, Blader = 4096, ArmoredDamage = 8192, Deimos = 16384,
     Yaksha = 32768, Dancer = 65536, Farter = 131072, Cirrus = 262144, Smoker = 524288,
-    All = (1 << 20) - 1
+    CloseHint = 1 << 20, All = (1 << 21) - 1
 }
 
 internal sealed record ParameterItem(ParameterField Field, string Label, Func<MapParameters, string?> Format)
