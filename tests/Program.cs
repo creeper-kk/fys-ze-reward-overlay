@@ -131,6 +131,8 @@ using (var offline = new MapParameterRepository(new HttpClient(new FakeHandler {
         RandomInfection: false, MotherRatio: "7", Cash: "0.8", Hunter: "180.0", Faster: "1.4", Blader: "64.0", Deimos: "5", Yaksha: "2",
         Dancer: "0.6", Farter: "5000", Cirrus: "128", Smoker: "500" } }, "offline fallback uses every value from _template.cfg");
 }
+Check(ParameterItem.Basic.Single(x => x.Field == ParameterField.FallDamage).Label == "摔伤(地图可能有修改)",
+    "the fall damage label warns that the map may override the configured value");
 foreach (string literal in new[] { "1", "1.0", "1.00", "0.9000000000000001" })
 {
     var rawMap = MapParameters.Parse($"ze_knockback_scale \"{literal}\"\nsv_falldamage_scale 0.0\nze_skill_faster_speed 1.40")!;
@@ -249,12 +251,12 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
     Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
         "the final KZ release supersedes the preview build");
-    Check(ReleaseCheck.LocalVersion == "1.4.1.0" &&
-        ReleaseCheck.TryCompare("v1.4.1.0", "1.4.0.1", out int parameterOrder) && parameterOrder > 0 &&
-        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.1.0" } bundledParameters &&
-        bundledParameters.Notes.Contains("底部关闭提示") && bundledParameters.Notes.Contains("Alt+O") &&
-        ReleaseCheck.GetBundledRelease("1.4.0.1") is null,
-        "the optional close hint release ships its own offline announcement and supersedes the previous version");
+    Check(ReleaseCheck.LocalVersion == "1.4.1.1" &&
+        ReleaseCheck.TryCompare("v1.4.1.1", "1.4.1.0", out int parameterOrder) && parameterOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.1.1" } bundledParameters &&
+        bundledParameters.Notes.Contains("摔伤(地图可能有修改)") && bundledParameters.Notes.Contains("40%") &&
+        ReleaseCheck.GetBundledRelease("1.4.1.0") is null,
+        "the scale and fall damage release ships its own offline announcement and supersedes the previous version");
     releaseHandler.Status = HttpStatusCode.OK;
     releaseHandler.Body = """{"tag_name":"latest"}""";
     bool invalidRelease = false;
@@ -355,6 +357,15 @@ try
     using (var snapshotJson = JsonDocument.Parse(snapshot))
         Check(snapshotJson.RootElement.EnumerateObject().All(map => RewardParser.Parse(map.Value).Count > 0),
             "the entire bundled snapshot is readable by the reward parser");
+    foreach (var (inputScale, expectedScale) in new[] { (0.35, 0.4), (0.4, 0.4), (0.55, 0.55), (1.85, 1.8) })
+    {
+        new Settings { Scale = inputScale, MapParametersAppearance = new() { Scale = inputScale } }.Save(temporary);
+        var savedScale = Settings.Load(temporary);
+        var importedScale = Settings.Import(Path.Combine(temporary, "settings.json"));
+        Check(savedScale.Scale == expectedScale && savedScale.MapParametersAppearance.Scale == expectedScale &&
+            importedScale.Scale == expectedScale && importedScale.MapParametersAppearance.Scale == expectedScale,
+            $"both overlays enforce the 40%-180% scale range on load and import for {inputScale}");
+    }
     var settings = new Settings { Scale = 1.25, ToggleHotkey = "Ctrl+Shift+F8", Left = -100, IsSvip = true, UseNativeDamage = true };
     settings.Save(temporary);
     var loaded = Settings.Load(temporary);

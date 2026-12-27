@@ -55,7 +55,7 @@ public sealed partial class SettingsWindow : Window
     private readonly CheckBox parameterAutoClose = new() { Tag = "关闭", Content = "开启" };
     private readonly Slider parameterSeconds = new() { Minimum = 5, Maximum = 60, TickFrequency = 1, IsSnapToTickEnabled = true };
     private readonly Slider parameterOpacity = new() { Maximum = 100, TickFrequency = 1, IsSnapToTickEnabled = true };
-    private readonly Slider parameterScale = new() { Minimum = 70, Maximum = 180, TickFrequency = 5, IsSnapToTickEnabled = true };
+    private readonly Slider parameterScale = CreateScaleSlider();
     private readonly Slider parameterSpacing = new() { Maximum = Settings.MaxRowSpacing, TickFrequency = 1, IsSnapToTickEnabled = true };
     private readonly ComboBox kzColorTargets = new() { Width = 150, MaxDropDownHeight = 300 };
     private readonly TextBox kzColorValue = new() { Width = 80 };
@@ -107,7 +107,7 @@ public sealed partial class SettingsWindow : Window
     private readonly CheckBox autoShowMapParameters = new() { Tag = "关闭", Content = "开启" };
     private readonly TextBlock inferredStage = OverlayWindow.Text("等待比分推断关卡", 11, "#A1A1AA");
     private readonly Slider opacity = new() { Minimum = 0, Maximum = 95, TickFrequency = 5, IsSnapToTickEnabled = true };
-    private readonly Slider scale = new() { Minimum = 70, Maximum = 180, TickFrequency = 5, IsSnapToTickEnabled = true };
+    private readonly Slider scale = CreateScaleSlider();
     private readonly Slider rowSpacing = new() { Maximum = Settings.MaxRowSpacing, TickFrequency = 1, IsSnapToTickEnabled = true };
     private readonly Slider columnSpacing = new()
     {
@@ -915,9 +915,9 @@ public sealed partial class SettingsWindow : Window
         title.Margin = new Thickness(0, 16, 0, 8);
         (string Version, string Summary)[] releases =
         [
+            ("1.4.1.1", "地图参数窗将摔伤标为「摔伤(地图可能有修改)」。奖励与 KZ 窗、地图参数窗的整体缩放最低可调至 40%。"),
             ("1.4.1.0", "地图参数窗新增「底部关闭提示」开关。隐藏提示后，窗口会自动缩短，关闭快捷键仍然有效。"),
-            ("1.4.0.1", "按 Alt+O 查看 ZE 地图参数，Alt+N 拖动或锁定参数窗。奖励和 KZ 窗默认改用 Alt+M 拖动。参数窗可独立设置外观、显示项、自动显示和定时关闭。"),
-            ("1.3.0.1", "新增 KZ 地图探测、路线 Tier 和「非全球图」提示。悬浮窗和 OBS 随地图自动切换 ZE 奖励或 KZ 难度与模式，支持独立设置各个 Tier 和模式的文字颜色。")
+            ("1.4.0.1", "按 Alt+O 查看 ZE 地图参数，Alt+N 拖动或锁定参数窗。奖励和 KZ 窗默认改用 Alt+M 拖动。参数窗可独立设置外观、显示项、自动显示和定时关闭。")
         ];
         foreach (var (version, summary) in releases)
         {
@@ -1450,6 +1450,11 @@ public sealed partial class SettingsWindow : Window
         if (action is not null) button.Click += (_, _) => action();
         return button;
     }
+
+    private static Slider CreateScaleSlider() => new()
+    {
+        Minimum = Settings.MinScale * 100, Maximum = Settings.MaxScale * 100, TickFrequency = 5, IsSnapToTickEnabled = true
+    };
 
     private static void AddSlider(Panel panel, string label, Slider slider, string description, string unit = "%")
     {

@@ -24,7 +24,7 @@ internal sealed record ParameterItem(ParameterField Field, string Label, Func<Ma
     internal static readonly ParameterItem[] Basic =
     [
         new(ParameterField.Knockback, "全局击退", p => p.Knockback),
-        new(ParameterField.FallDamage, "摔伤", p => p.FallDamage),
+        new(ParameterField.FallDamage, "摔伤(地图可能有修改)", p => p.FallDamage),
         new(ParameterField.Cash, "伤害与金钱转化比", p => p.Cash),
         new(ParameterField.MotherRatio, "尸变比（几选一）", p => p.MotherRatio),
         new(ParameterField.RandomInfection, "随机尸变", p => p.RandomInfection switch
@@ -85,7 +85,7 @@ public sealed record ParameterAppearance
     {
         HiddenFields = HiddenFields & ParameterField.All,
         FontFamily = string.IsNullOrWhiteSpace(FontFamily) ? FontCatalog.DefaultName : FontFamily,
-        Scale = Math.Clamp(Scale, 0.7, 1.8),
+        Scale = Math.Clamp(Scale, Settings.MinScale, Settings.MaxScale),
         BackgroundOpacity = Math.Clamp(BackgroundOpacity, 0, 1),
         RowSpacing = Math.Clamp(RowSpacing, 0, Settings.MaxRowSpacing),
         Styles = (Styles ?? new()).Where(pair => Enum.IsDefined(pair.Key) && pair.Value is not null)

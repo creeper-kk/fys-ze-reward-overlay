@@ -17,6 +17,8 @@ public readonly record struct ParameterPosition(int X, int Y);
 public sealed class Settings
 {
     internal const double DefaultScale = 0.8;
+    internal const double MinScale = 0.4;
+    internal const double MaxScale = 1.8;
     internal const double DefaultBackgroundOpacity = 0.35;
     internal const double DefaultLeft = 2234;
     internal const double DefaultTop = 250;
@@ -148,7 +150,7 @@ public sealed class Settings
         MapParametersCloseSeconds = Math.Clamp(MapParametersCloseSeconds, 5, 60);
         MapParametersAppearance = (MapParametersAppearance ?? new()).Validated();
         BackgroundOpacity = double.IsFinite(BackgroundOpacity) ? Math.Clamp(BackgroundOpacity, 0, 0.95) : DefaultBackgroundOpacity;
-        Scale = double.IsFinite(Scale) ? Math.Clamp(Scale, 0.7, 1.8) : DefaultScale;
+        Scale = double.IsFinite(Scale) ? Math.Clamp(Scale, MinScale, MaxScale) : DefaultScale;
         RowSpacing = Math.Clamp(RowSpacing, 0, MaxRowSpacing);
         ColumnSpacing = Math.Clamp(ColumnSpacing, MinColumnSpacing, MaxColumnSpacing);
         if (!Enum.IsDefined(ValueAlignment)) ValueAlignment = RewardValueAlignment.Right;
