@@ -15,7 +15,6 @@ using System.Windows.Input;
 using System.Windows.Media;
 using System.Windows.Media.Animation;
 using System.Windows.Media.Imaging;
-using System.Windows.Shell;
 
 namespace FysZeRewardOverlay;
 
@@ -134,18 +133,11 @@ public sealed partial class SettingsWindow : Window
         MinWidth = Math.Min(930, Width);
         MinHeight = Math.Min(560, Height);
         WindowStartupLocation = WindowStartupLocation.CenterScreen;
-        WindowStyle = WindowStyle.None;
-        WindowChrome.SetWindowChrome(this, new WindowChrome
-        {
-            CaptionHeight = 29, ResizeBorderThickness = new Thickness(5),
-            GlassFrameThickness = new Thickness(0), CornerRadius = new CornerRadius(0),
-            UseAeroCaptionButtons = false
-        });
         Background = OverlayWindow.Brush("#131313");
         Foreground = OverlayWindow.Brush("#F0F0F2");
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13;
-        Resources.MergedDictionaries.Add(new ResourceDictionary { Source = new Uri(resources, "SettingsTheme.xaml") });
+        WindowFrame.LoadTheme(this);
 
         var root = new Grid { Background = Background };
         root.RowDefinitions.Add(new RowDefinition { Height = new GridLength(34) });
@@ -153,8 +145,7 @@ public sealed partial class SettingsWindow : Window
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(186) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1.12, GridUnitType.Star) });
         root.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(1, GridUnitType.Star) });
-        Content = root;
-        UseLayoutRounding = true;
+        WindowFrame.Apply(this, root);
 
         var sidebarContent = new DockPanel();
         DockPanel.SetDock(sidebarFooter, Dock.Bottom);
@@ -232,7 +223,7 @@ public sealed partial class SettingsWindow : Window
         Grid.SetRow(rightPane, 1);
         Grid.SetColumn(rightPane, 2);
         root.Children.Add(rightPane);
-        var caption = BuildCaptionButtons();
+        var caption = WindowFrame.CaptionButtons(this);
         Grid.SetColumn(caption, 1);
         Grid.SetColumnSpan(caption, 2);
         root.Children.Add(caption);
@@ -1027,43 +1018,6 @@ public sealed partial class SettingsWindow : Window
         return true;
     }
 
-    private StackPanel BuildCaptionButtons()
-    {
-        var caption = new StackPanel
-        {
-            Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-            VerticalAlignment = VerticalAlignment.Top
-        };
-        WindowChrome.SetIsHitTestVisibleInChrome(caption, true);
-        AddButton("最小化", "\uE921", () => SystemCommands.MinimizeWindow(this));
-        var maximize = AddButton("最大化", "\uE922", () =>
-        {
-            if (WindowState == WindowState.Maximized) SystemCommands.RestoreWindow(this);
-            else SystemCommands.MaximizeWindow(this);
-        });
-        AddButton("关闭", "\uE8BB", Close).Style = (Style)FindResource("CloseCaptionButton");
-        StateChanged += (_, _) =>
-        {
-            bool maximized = WindowState == WindowState.Maximized;
-            maximize.Content = maximized ? "\uE923" : "\uE922";
-            maximize.ToolTip = maximized ? "还原" : "最大化";
-            AutomationProperties.SetName(maximize, (string)maximize.ToolTip);
-        };
-        return caption;
-
-        Button AddButton(string label, string glyph, Action action)
-        {
-            var button = new Button
-            {
-                Style = (Style)FindResource("CaptionButton"), Content = glyph, ToolTip = label
-            };
-            AutomationProperties.SetName(button, label);
-            button.Click += (_, _) => action();
-            caption.Children.Add(button);
-            return button;
-        }
-    }
-
     private void AddFontPicker(StackPanel panel, ComboBox fonts)
     {
         Label(panel, "悬浮窗字体");
@@ -1191,7 +1145,7 @@ public sealed partial class SettingsWindow : Window
     {
         string original = input.Text;
         var initial = (Color)ColorConverter.ConvertFromString(OverlayTextStyle.IsValidColor(original.Trim()) ? original.Trim() : fallback);
-        var picker = new TextColorPicker(initial, hex => input.Text = hex, (Style)FindResource("SettingsButton"))
+        var picker = new TextColorPicker(initial, hex => input.Text = hex)
         {
             Owner = this, FontFamily = FontFamily
         };
@@ -1273,6 +1227,8 @@ public sealed partial class SettingsWindow : Window
         bool player = index == 1 && playerTab.IsChecked == true || index == 2 && displayPlayerTab.IsChecked == true;
         playerPane.Visibility = player ? Visibility.Visible : Visibility.Collapsed;
         if (player) UpdatePlayerPreview();
+        if (!crosshair && crosshairPane.Visibility == Visibility.Visible)
+            CrosshairPreviewChanged?.Invoke(currentSettings().Crosshair);
         crosshairPane.Visibility = crosshair ? Visibility.Visible : Visibility.Collapsed;
         if (crosshair) UpdateCrosshairPreview();
         preview.Visibility = kz || showParameters || crosshair || player ? Visibility.Collapsed : Visibility.Visible;

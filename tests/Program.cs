@@ -9,6 +9,7 @@ using FysZeRewardOverlay;
 
 int checks = 0;
 void Check(bool condition, string name) { if (!condition) throw new Exception("FAILED: " + name); Console.WriteLine("PASS " + name); checks++; }
+CrosshairTests.Run(Check);
 const string json = """
 // official reward field names
 { "1": { "rankPasses":30,"rankDamage":35000,"econPasses":25,"econDamage":38000 },
@@ -338,12 +339,12 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
     Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
         "the final KZ release supersedes the preview build");
-    Check(ReleaseCheck.LocalVersion == "1.4.2.0" &&
-        ReleaseCheck.TryCompare("v1.4.2.0", "1.4.1.1", out int parameterOrder) && parameterOrder > 0 &&
-        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.2.0" } bundledParameters &&
-        bundledParameters.Notes.Contains("玩家数据") && bundledParameters.Notes.Contains("Ctrl+Alt+K") &&
-        ReleaseCheck.GetBundledRelease("1.4.1.1") is null,
-        "the player stats and crosshair build ships its own offline notes");
+    Check(ReleaseCheck.LocalVersion == "1.4.2.1" &&
+        ReleaseCheck.TryCompare("v1.4.2.1", "1.4.2.0", out int crosshairOrder) && crosshairOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.2.1" } bundledCrosshair &&
+        bundledCrosshair.Notes.Contains("位置校准") && bundledCrosshair.Notes.Contains("恢复居中") &&
+        bundledCrosshair.Notes.Contains("圆角") && ReleaseCheck.GetBundledRelease("1.4.2.0") is null,
+        "the crosshair calibration build ships its own offline notes");
     releaseHandler.Status = HttpStatusCode.OK;
     releaseHandler.Body = """{"tag_name":"latest"}""";
     bool invalidRelease = false;
@@ -537,9 +538,10 @@ try
     var crosshairMigration = Settings.Import(legacyProfile);
     Check(crosshairMigration.StageUpHotkey == "alt+ctrl+k" && crosshairMigration.CrosshairHotkey == "Ctrl+Alt+F1",
         "crosshair migration preserves custom bindings including inactive GSI shortcuts");
-    File.WriteAllText(legacyProfile, """{"Crosshair":{"Shape":99,"Color":null,"Size":0,"Thickness":20,"Gap":-1,"Opacity":120}}""");
+    File.WriteAllText(legacyProfile, """{"Crosshair":{"Shape":99,"Color":null,"Size":0,"Thickness":20,"Gap":-1,"Opacity":120,"OffsetX":-999,"OffsetY":999}}""");
     Check(Settings.Import(legacyProfile).Crosshair is { Shape: CrosshairShape.Cross, Color: CrosshairAppearance.DefaultColor,
-        Size: 1, Thickness: 8, Gap: 0, Opacity: 100 }, "bound imported crosshair options and reject invalid colors");
+        Size: 1, Thickness: 8, Gap: 0, Opacity: 100, OffsetX: -CrosshairAppearance.MaxOffset, OffsetY: CrosshairAppearance.MaxOffset },
+        "bound imported crosshair options and reject invalid colors");
     Check(loaded.GlobalTextStyle == new OverlayTextStyle() && loaded.FieldTextStyles.Count == 0, "existing settings keep the original per-field typography");
     Check(loaded.PollIntervalMilliseconds == 600 && loaded.RewardRefreshMinutes == 10 &&
         loaded.HiddenFields == new Settings().HiddenFields && loaded.OverlayFontFamily == FontCatalog.DefaultName && !loaded.ObsEnabled,
@@ -555,7 +557,7 @@ try
     settings.MoveMapParametersHotkey = "NumPad4";
     settings.CrosshairHotkey = "Ctrl+F3";
     settings.Crosshair = new() { Shape = CrosshairShape.CrossDot, Color = "#12BCDE", Size = 13, Gap = 0, Thickness = 3,
-        Opacity = 75, Outline = true, OutlineColor = "#014256", OutlineOpacity = 26, TShape = true };
+        Opacity = 75, Outline = true, OutlineColor = "#014256", OutlineOpacity = 26, TShape = true, OffsetX = -7, OffsetY = 5 };
     settings.PlayerAppearance = new() { Host = PlayerHost.Rewards, HiddenFields = [PlayerField.Health],
         Styles = new() { [PlayerField.Global] = new(Size: 22), [PlayerField.Kills] = new(Color: "#ab12cd") } };
     settings.MapParametersPosition = new ParameterPosition(-1120, 250);

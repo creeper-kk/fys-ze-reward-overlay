@@ -19,12 +19,8 @@ internal sealed class GsiSetupDialog : Window
         Background = OverlayWindow.Brush("#18181B");
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13;
-        Resources.MergedDictionaries.Add(new ResourceDictionary
-        {
-            Source = new Uri("pack://application:,,,/FysZeRewardOverlay;component/SettingsTheme.xaml")
-        });
         var panel = new StackPanel();
-        Content = new Border { Background = Background, Padding = new Thickness(24), Child = panel };
+        WindowFrame.Dialog(this, new Border { Padding = new Thickness(24, 8, 24, 24), Child = panel });
         var title = OverlayWindow.Text("CS2 游戏状态集成（GSI）", 20, "#F0F0F2", true);
         panel.Children.Add(title);
         var status = Paragraph(setup.Description, setup.Status == GsiStatus.Current ? "#A4ED86" : "#F4D799");

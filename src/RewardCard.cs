@@ -135,6 +135,7 @@ internal sealed class RewardCard
         content.Children.Add(footer);
 
         moveMenu.PlacementTarget = card;
+        moveMenu.SizeChanged += (_, _) => moveMenu.Clip = new RectangleGeometry(new Rect(moveMenu.RenderSize), 8, 8);
         moveMenu.Items.Add(CreateMoveMenuItem(OverlayField.SettingsButton, openSettings));
         moveMenu.Items.Add(CreateMoveMenuItem(OverlayField.LockButton, toggleLock));
         selectFileItem = CreateMoveMenuItem(OverlayField.SelectFileButton, selectBroadcastFile);

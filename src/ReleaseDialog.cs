@@ -21,14 +21,10 @@ internal sealed class ReleaseDialog : Window
         Foreground = OverlayWindow.Brush("#F0F0F2");
         FontFamily = new FontFamily("Microsoft YaHei UI");
         FontSize = 13;
-        Resources.MergedDictionaries.Add(new ResourceDictionary
-        {
-            Source = new Uri("pack://application:,,,/FysZeRewardOverlay;component/SettingsTheme.xaml")
-        });
 
-        var content = new DockPanel { Margin = new Thickness(18) };
-        Content = content;
-        var heading = OverlayWindow.Text(Title, 20, "#F0F0F2", true);
+        var content = new DockPanel { Margin = new Thickness(18, 8, 18, 18) };
+        WindowFrame.Dialog(this, content);
+        var heading = OverlayWindow.Text("更新说明", 20, "#F0F0F2", true);
         heading.Margin = new Thickness(0, 0, 0, 12);
         DockPanel.SetDock(heading, Dock.Top);
         content.Children.Add(heading);

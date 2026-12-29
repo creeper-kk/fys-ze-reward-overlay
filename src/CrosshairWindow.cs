@@ -1,4 +1,5 @@
 using System;
+using System.Linq;
 using System.Text.Json.Serialization;
 using System.Windows;
 using System.Windows.Interop;
@@ -13,6 +14,7 @@ public enum CrosshairShape { Cross, CrossDot, Dot, Ring }
 public sealed record CrosshairAppearance
 {
     internal const string DefaultColor = "#FF726F";
+    internal const int MaxOffset = 64;
     [JsonConverter(typeof(JsonStringEnumConverter))]
     public CrosshairShape Shape { get; init; } = CrosshairShape.CrossDot;
     public string Color { get; init; } = DefaultColor;
@@ -24,6 +26,8 @@ public sealed record CrosshairAppearance
     public string OutlineColor { get; init; } = "#000000";
     public int OutlineOpacity { get; init; } = 100;
     public bool TShape { get; init; }
+    public int OffsetX { get; init; }
+    public int OffsetY { get; init; }
 
     internal CrosshairAppearance Validated() => this with
     {
@@ -34,18 +38,36 @@ public sealed record CrosshairAppearance
         Gap = Math.Clamp(Gap, 0, 20),
         Opacity = Math.Clamp(Opacity, 0, 100),
         OutlineColor = OutlineColor is not null && OverlayTextStyle.IsValidColor(OutlineColor) ? OutlineColor.ToUpperInvariant() : "#000000",
-        OutlineOpacity = Math.Clamp(OutlineOpacity, 0, 100)
+        OutlineOpacity = Math.Clamp(OutlineOpacity, 0, 100),
+        OffsetX = Math.Clamp(OffsetX, -MaxOffset, MaxOffset),
+        OffsetY = Math.Clamp(OffsetY, -MaxOffset, MaxOffset)
     };
+}
+
+internal readonly record struct CrosshairPlacement(int Left, int Top, Point CenterPixels)
+{
+    internal static CrosshairPlacement Calculate(System.Drawing.Rectangle screen, double widthPixels,
+        double heightPixels, CrosshairAppearance style)
+    {
+        // HWND positions are integers. Keep any half pixel from an odd display dimension in the drawing.
+        double x = screen.Left + screen.Width / 2d + style.OffsetX;
+        double y = screen.Top + screen.Height / 2d + style.OffsetY;
+        int left = (int)Math.Round(x - widthPixels / 2);
+        int top = (int)Math.Round(y - heightPixels / 2);
+        return new(left, top, new Point(x - left, y - top));
+    }
 }
 
 internal sealed class CrosshairView : FrameworkElement
 {
     private CrosshairAppearance style = new();
+    private Point? centerPixels;
     internal int Zoom { get; init; } = 1;
 
-    internal void Update(CrosshairAppearance next)
+    internal void Update(CrosshairAppearance next, Point? center = null)
     {
         style = next;
+        centerPixels = center;
         InvalidateVisual();
     }
 
@@ -59,12 +81,9 @@ internal sealed class CrosshairView : FrameworkElement
     {
         // Keep dimensions in physical pixels, independent of Windows display scaling.
         var dpi = VisualTreeHelper.GetDpi(this);
-        dc.PushTransform(new TranslateTransform(Math.Round(ActualWidth * dpi.DpiScaleX / 2) / dpi.DpiScaleX,
-            Math.Round(ActualHeight * dpi.DpiScaleY / 2) / dpi.DpiScaleY));
+        var center = centerPixels ?? new Point(ActualWidth * dpi.DpiScaleX / 2, ActualHeight * dpi.DpiScaleY / 2);
+        dc.PushTransform(new TranslateTransform(center.X / dpi.DpiScaleX, center.Y / dpi.DpiScaleY));
         dc.PushTransform(new ScaleTransform(Zoom / dpi.DpiScaleX, Zoom / dpi.DpiScaleY));
-        // Odd widths share one pixel at the center, including the dot and both arms.
-        double offset = (style.Shape == CrosshairShape.Dot ? style.Size : style.Thickness) % 2 / 2d;
-        dc.PushTransform(new TranslateTransform(offset, offset));
         var body = Shape(0);
         if (style.Outline && style.OutlineOpacity > 0)
         {
@@ -72,7 +91,6 @@ internal sealed class CrosshairView : FrameworkElement
             Draw(outline, style.OutlineColor, style.OutlineOpacity);
         }
         Draw(body, style.Color, style.Opacity);
-        dc.Pop();
         dc.Pop();
         dc.Pop();
 
@@ -116,6 +134,8 @@ internal sealed class CrosshairView : FrameworkElement
 internal sealed class CrosshairWindow : Window
 {
     private readonly CrosshairView view = new();
+    private CrosshairAppearance style;
+    private string displayName;
 
     internal CrosshairWindow(CrosshairAppearance appearance)
     {
@@ -128,32 +148,45 @@ internal sealed class CrosshairWindow : Window
         ResizeMode = ResizeMode.NoResize;
         Width = Height = 112;
         Content = view;
-        Update(appearance);
+        style = appearance;
+        var screen = Forms.Screen.FromPoint(Forms.Cursor.Position);
+        displayName = screen.DeviceName;
         SourceInitialized += (_, _) =>
         {
             Native.SetClickThrough(new WindowInteropHelper(this).Handle, true);
-            Center(Forms.Screen.FromPoint(Forms.Cursor.Position));
+            Center(screen);
             SystemEvents.DisplaySettingsChanged += DisplayChanged;
         };
+        Loaded += (_, _) => Recenter();
+        view.SizeChanged += (_, _) => Recenter();
         DpiChanged += (_, _) => Dispatcher.BeginInvoke(Recenter);
         Closed += (_, _) => SystemEvents.DisplaySettingsChanged -= DisplayChanged;
     }
 
-    internal void Update(CrosshairAppearance appearance) => view.Update(appearance);
+    internal void Update(CrosshairAppearance appearance)
+    {
+        style = appearance;
+        Recenter();
+    }
 
     private void DisplayChanged(object? sender, EventArgs e) => Dispatcher.BeginInvoke(Recenter);
 
     private void Recenter()
     {
-        if (IsVisible) Center(Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle));
+        if (!IsVisible) return;
+        var screen = Forms.Screen.AllScreens.FirstOrDefault(s => s.DeviceName == displayName)
+            ?? Forms.Screen.FromHandle(new WindowInteropHelper(this).Handle);
+        displayName = screen.DeviceName;
+        Center(screen);
     }
 
     private void Center(Forms.Screen screen)
     {
-        var bounds = screen.Bounds;
-        var dpi = VisualTreeHelper.GetDpi(this);
-        Native.MoveWindow(new WindowInteropHelper(this).Handle,
-            bounds.Left + bounds.Width / 2 - (int)Math.Round(Width * dpi.DpiScaleX / 2),
-            bounds.Top + bounds.Height / 2 - (int)Math.Round(Height * dpi.DpiScaleY / 2));
+        var dpi = VisualTreeHelper.GetDpi(view);
+        var placement = CrosshairPlacement.Calculate(screen.Bounds,
+            (view.ActualWidth > 0 ? view.ActualWidth : Width) * dpi.DpiScaleX,
+            (view.ActualHeight > 0 ? view.ActualHeight : Height) * dpi.DpiScaleY, style);
+        view.Update(style, placement.CenterPixels);
+        Native.MoveWindow(new WindowInteropHelper(this).Handle, placement.Left, placement.Top);
     }
 }

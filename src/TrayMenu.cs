@@ -65,7 +65,8 @@ internal sealed class TrayMenu : ContextMenuStrip
         {
             using var pen = new Pen(Outline);
             var bounds = e.ToolStrip.ClientRectangle;
-            e.Graphics.DrawRectangle(pen, 0, 0, bounds.Width - 1, bounds.Height - 1);
+            var radius = e.ToolStrip.LogicalToDeviceUnits(8);
+            e.Graphics.DrawRoundedRectangle(pen, new Rectangle(0, 0, bounds.Width - 1, bounds.Height - 1), new Size(radius, radius));
         }
 
         protected override void OnRenderMenuItemBackground(ToolStripItemRenderEventArgs e)
@@ -74,7 +75,8 @@ internal sealed class TrayMenu : ContextMenuStrip
             using var brush = new SolidBrush(Outline);
             var bounds = new Rectangle(Point.Empty, e.Item.Size);
             bounds.Inflate(-4, 0);
-            e.Graphics.FillRectangle(brush, bounds);
+            var radius = e.ToolStrip?.LogicalToDeviceUnits(6) ?? 6;
+            e.Graphics.FillRoundedRectangle(brush, bounds, new Size(radius, radius));
         }
 
         protected override void OnRenderItemText(ToolStripItemTextRenderEventArgs e)

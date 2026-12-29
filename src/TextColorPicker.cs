@@ -29,7 +29,7 @@ internal sealed class TextColorPicker : Window
 
     internal string SelectedHex => hexValue.Text;
 
-    internal TextColorPicker(Color initial, Action<string> previewColor, Style buttonStyle)
+    internal TextColorPicker(Color initial, Action<string> previewColor)
     {
         this.previewColor = previewColor;
         Title = "选择颜色";
@@ -38,16 +38,15 @@ internal sealed class TextColorPicker : Window
         SizeToContent = SizeToContent.Height;
         ResizeMode = ResizeMode.NoResize;
         ShowInTaskbar = false;
-        WindowStyle = WindowStyle.ToolWindow;
         WindowStartupLocation = WindowStartupLocation.Manual;
         Background = OverlayWindow.Brush("#18181B");
-        UseLayoutRounding = true;
 
-        var content = new StackPanel { Margin = new Thickness(16) };
-        Content = content;
-        colorField.Background = hueBrush;
-        colorField.Children.Add(new Border { Background = new LinearGradientBrush(Colors.White, Colors.Transparent, 0) });
-        colorField.Children.Add(new Border { Background = new LinearGradientBrush(Color.FromArgb(0, 0, 0, 0), Colors.Black, 90) });
+        var content = new StackPanel { Margin = new Thickness(16, 8, 16, 16) };
+        WindowFrame.Dialog(this, content);
+        var corners = new CornerRadius(7);
+        colorField.Children.Add(new Border { CornerRadius = corners, Background = hueBrush });
+        colorField.Children.Add(new Border { CornerRadius = corners, Background = new LinearGradientBrush(Colors.White, Colors.Transparent, 0) });
+        colorField.Children.Add(new Border { CornerRadius = corners, Background = new LinearGradientBrush(Color.FromArgb(0, 0, 0, 0), Colors.Black, 90) });
         var markerLayer = new Canvas { IsHitTestVisible = false };
         markerLayer.Children.Add(marker);
         colorField.Children.Add(markerLayer);
@@ -125,7 +124,7 @@ internal sealed class TextColorPicker : Window
         {
             var button = new Button
             {
-                Content = label, Style = buttonStyle, IsDefault = accept, IsCancel = !accept,
+                Content = label, Style = (Style)FindResource("SettingsButton"), IsDefault = accept, IsCancel = !accept,
                 Margin = new Thickness(8, 0, 0, 0), Padding = new Thickness(9, 6, 9, 6)
             };
             if (accept)

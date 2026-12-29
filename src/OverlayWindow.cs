@@ -555,7 +555,7 @@ public sealed class OverlayWindow : Window
             crosshairWindow.Close();
             return;
         }
-        crosshairWindow = new CrosshairWindow(settings.Crosshair);
+        crosshairWindow = new CrosshairWindow(settingsWindow?.CrosshairDraft ?? settings.Crosshair);
         crosshairWindow.Closed += (_, _) => crosshairWindow = null;
         crosshairWindow.Show();
     }
@@ -679,9 +679,11 @@ public sealed class OverlayWindow : Window
         }
         settingsWindow = new SettingsWindow(() => settings, ApplySettings, RefreshRewards, ResetPosition, ToggleLock, AdjustStageOffset)
         { Updates = Updates };
+        settingsWindow.CrosshairPreviewChanged += style => crosshairWindow?.Update(style);
         settingsWindow.Closed += (_, _) =>
         {
             settingsWindow = null;
+            crosshairWindow?.Update(settings.Crosshair);
         };
         UpdateGsiStatus();
         UpdateKzMap();
@@ -854,9 +856,23 @@ public sealed class OverlayWindow : Window
         HandleHotkey(6);
         await System.Threading.Tasks.Task.Delay(120);
         var sight = crosshairWindow!;
-        var center = sight.PointToScreen(new Point(sight.ActualWidth / 2, sight.ActualHeight / 2));
-        bool centered = Math.Abs(center.X - screen.Left - screen.Width / 2) <= 0.5 &&
-            Math.Abs(center.Y - screen.Top - screen.Height / 2) <= 0.5;
+        bool centered = CheckSight(new CrosshairAppearance());
+        bool calibrated = CheckSight(new CrosshairAppearance { Shape = CrosshairShape.Dot, Size = 5, OffsetX = -7, OffsetY = 5 })
+            && CheckSight(new CrosshairAppearance { Shape = CrosshairShape.Dot, Size = 5 });
+        sight.Update(settings.Crosshair);
+
+        bool CheckSight(CrosshairAppearance style)
+        {
+            sight.Update(style);
+            sight.UpdateLayout();
+            var view = (CrosshairView)sight.Content;
+            var bounds = VisualTreeHelper.GetDrawing(view).Bounds;
+            var origin = view.PointToScreen(new Point());
+            var dpi = VisualTreeHelper.GetDpi(view);
+            return !bounds.IsEmpty &&
+                Math.Abs(origin.X + (bounds.X + bounds.Width / 2) * dpi.DpiScaleX - screen.Left - screen.Width / 2d - style.OffsetX) < 0.01 &&
+                Math.Abs(origin.Y + (bounds.Y + bounds.Height / 2) * dpi.DpiScaleY - screen.Top - screen.Height / 2d - style.OffsetY) < 0.01;
+        }
         var sightStyles = Native.GetWindowLong(new WindowInteropHelper(sight).Handle, -20);
         bool clickThrough = sight.IsVisible && !sight.IsActive && (sightStyles & 0x08000028) == 0x08000028;
         ToggleVisibility(); bool hidden = !IsVisible;
@@ -900,7 +916,7 @@ public sealed class OverlayWindow : Window
         OpenSettings();
         bool displayReorders = settingsWindow!.SmokeTestDisplayReorder();
         var report = new { HotkeysRegistered = hotkeys?.RegisteredCount, ParametersAutoOpened = autoOpened,
-            CrosshairInitiallyHidden = crosshairHidden, CrosshairCentered = centered,
+            CrosshairInitiallyHidden = crosshairHidden, CrosshairCentered = centered, CrosshairCalibrationAndReset = calibrated,
             CrosshairTopmostClickThrough = clickThrough, CrosshairIndependentToggle = independent,
             ParametersShownClickThrough = parametersShown, ParameterMoveAndLock = parameterDrag, ParametersClosed = parametersClosed,
             LockedClickThrough = locked, UnlockedMouse = unlocked, RewardDragBoundsMatch = rewardDragBoundsMatch, UnavailableDragBoundsMatch = unavailableDragBoundsMatch, HideWorks = hidden, ShowWorks = shown, PositionPersists = moved, DisplayReorders = displayReorders, MissingFileActionAvailable = missingFileAction, CustomSettingsAccepted = applyError is null, UpdateIntervalsApplied = intervalsApplied, CustomFontAppliedToTextAndNumbers = fontApplied, TypographyOverridesApplied = typographyApplied, InformationHiddenIndependently = fieldsHidden, UnavailableMessageRetained = unavailableRetained, Display = lastDisplay };

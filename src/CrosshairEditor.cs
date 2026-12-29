@@ -22,6 +22,11 @@ public sealed partial class SettingsWindow
     private readonly Slider crosshairGap = CrosshairSlider(0, 20);
     private readonly Slider crosshairOpacity = CrosshairSlider(0, 100);
     private readonly Slider outlineOpacity = CrosshairSlider(0, 100);
+    private readonly Slider offsetX = CrosshairSlider(-CrosshairAppearance.MaxOffset, CrosshairAppearance.MaxOffset);
+    private readonly Slider offsetY = CrosshairSlider(-CrosshairAppearance.MaxOffset, CrosshairAppearance.MaxOffset);
+    internal event System.Action<CrosshairAppearance>? CrosshairPreviewChanged;
+    internal CrosshairAppearance? CrosshairDraft =>
+        crosshairPane.Visibility == Visibility.Visible ? ReadCrosshair().Validated() : null;
 
     private static ComboBox Choice(params string[] options) => new()
     {
@@ -42,9 +47,9 @@ public sealed partial class SettingsWindow
         crosshairHint.Margin = new Thickness(0, 0, 0, 14);
         panel.Children.Add(crosshairHint);
         Row("准心样式", sightType);
-        ColorRow("颜色和透明度", crosshairColor, crosshairOpacity, CrosshairAppearance.DefaultColor);
+        ColorRow("主体颜色", crosshairColor, crosshairOpacity, CrosshairAppearance.DefaultColor);
         Row("轮廓", crosshairOutline);
-        var outlineRow = ColorRow("轮廓颜色和透明度", outlineColor, outlineOpacity, "#000000");
+        var outlineRow = ColorRow("轮廓颜色", outlineColor, outlineOpacity, "#000000");
         var thickness = Row("粗细", Numeric(crosshairThickness, "粗细"));
         var dot = Row("中心点", centerDot);
         var length = Row("长度", Numeric(crosshairSize, "长度"));
@@ -77,7 +82,7 @@ public sealed partial class SettingsWindow
         Border Row(string name, FrameworkElement control)
         {
             var grid = new Grid();
-            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.85, GridUnitType.Star) });
+            grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(0.6, GridUnitType.Star), MinWidth = 72 });
             grid.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(2, GridUnitType.Star) });
             var label = OverlayWindow.Text(name, 13, "#E6E6EB");
             label.TextWrapping = TextWrapping.Wrap;
@@ -94,20 +99,20 @@ public sealed partial class SettingsWindow
             return row;
         }
 
-        DockPanel Numeric(Slider slider, string name, bool percent = false)
+        DockPanel Numeric(Slider slider, string name, string? unit = null)
         {
-            var box = new TextBox { Width = 50, TextAlignment = TextAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
+            var box = new TextBox { Width = unit == "%" ? 42 : 50, TextAlignment = TextAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
             StyleTextBox(box);
             box.Padding = new Thickness(3, 6, 3, 6);
-            box.ToolTip = $"{slider.Minimum}–{slider.Maximum} " + (percent ? "%" : "px");
+            box.ToolTip = $"{slider.Minimum} 至 {slider.Maximum} " + (unit ?? "px");
             AutomationProperties.SetName(box, name + "数值");
             AutomationProperties.SetName(slider, name);
             var line = new DockPanel();
-            if (percent)
+            if (unit != null)
             {
-                var unit = OverlayWindow.Text(" %", 12, "#B9BCC4");
-                DockPanel.SetDock(unit, Dock.Right);
-                line.Children.Add(unit);
+                var suffix = OverlayWindow.Text(" " + unit, 12, "#B9BCC4");
+                DockPanel.SetDock(suffix, Dock.Right);
+                line.Children.Add(suffix);
             }
             DockPanel.SetDock(box, Dock.Right);
             line.Children.Add(box);
@@ -145,8 +150,8 @@ public sealed partial class SettingsWindow
             input.Padding = new Thickness(4, 6, 4, 6);
             input.Margin = new Thickness(6, 0, 0, 0);
             AutomationProperties.SetName(input, name + "十六进制值");
-            var line = Numeric(opacity, name, true);
-            var chip = new Border { Width = 40, Height = 20, CornerRadius = new CornerRadius(2) };
+            var line = Numeric(opacity, name + "不透明度", "%");
+            var chip = new Border { Width = 28, Height = 20, CornerRadius = new CornerRadius(4) };
             var pick = Button("", () => PickTextColor(input, fallback), false);
             pick.Content = chip;
             pick.Margin = new Thickness(6, 0, 0, 0);
@@ -171,6 +176,39 @@ public sealed partial class SettingsWindow
         heading.Margin = new Thickness(0, 0, 0, 13);
         DockPanel.SetDock(heading, Dock.Top);
         crosshairPane.Children.Add(heading);
+        var calibration = new StackPanel();
+        var header = new DockPanel();
+        var recenter = Button("恢复居中", () => offsetX.Value = offsetY.Value = 0, false);
+        recenter.Margin = new Thickness(0);
+        recenter.ToolTip = "只清零位置偏移，保留准心样式";
+        DockPanel.SetDock(recenter, Dock.Right);
+        header.Children.Add(recenter);
+        header.Children.Add(OverlayWindow.Text("位置校准", 15, "#F0F0F2", true));
+        calibration.Children.Add(header);
+        var note = OverlayWindow.Text("水平正值向右，垂直正值向下，负值反向。", 12, "#B9BCC4");
+        note.TextWrapping = TextWrapping.Wrap;
+        note.Margin = new Thickness(0, 4, 0, 2);
+        calibration.Children.Add(note);
+        AddAxis("水平偏移", offsetX);
+        AddAxis("垂直偏移", offsetY);
+        var card = new Border
+        {
+            Background = OverlayWindow.Brush("#202023"), CornerRadius = new CornerRadius(10),
+            Padding = new Thickness(14), Margin = new Thickness(0, 12, 0, 0), Child = calibration
+        };
+        DockPanel.SetDock(card, Dock.Bottom);
+        crosshairPane.Children.Add(card);
+
+        void AddAxis(string name, Slider slider)
+        {
+            var axis = new DockPanel { Margin = new Thickness(0, 8, 0, 0) };
+            var label = OverlayWindow.Text(name, 13, "#E6E6EB");
+            label.Margin = new Thickness(0, 0, 16, 0);
+            axis.Children.Add(label);
+            axis.Children.Add(Numeric(slider, name, "px"));
+            calibration.Children.Add(axis);
+        }
+
         var previews = new Grid();
         previews.RowDefinitions.Add(new RowDefinition());
         previews.RowDefinitions.Add(new RowDefinition { Height = new GridLength(1.5, GridUnitType.Star) });
@@ -213,6 +251,8 @@ public sealed partial class SettingsWindow
         crosshairThickness.Value = style.Thickness;
         crosshairGap.Value = style.Gap;
         crosshairOpacity.Value = style.Opacity;
+        offsetX.Value = style.OffsetX;
+        offsetY.Value = style.OffsetY;
     }
 
     private CrosshairAppearance ReadCrosshair() => new()
@@ -225,14 +265,16 @@ public sealed partial class SettingsWindow
         Color = crosshairColor.Text.Trim().ToUpperInvariant(),
         OutlineColor = outlineColor.Text.Trim().ToUpperInvariant(), OutlineOpacity = (int)outlineOpacity.Value,
         TShape = tShape.SelectedIndex == 0, Outline = crosshairOutline.SelectedIndex == 0, Size = (int)crosshairSize.Value,
-        Thickness = (int)crosshairThickness.Value, Gap = (int)crosshairGap.Value, Opacity = (int)crosshairOpacity.Value
+        Thickness = (int)crosshairThickness.Value, Gap = (int)crosshairGap.Value, Opacity = (int)crosshairOpacity.Value,
+        OffsetX = (int)offsetX.Value, OffsetY = (int)offsetY.Value
     };
 
     private void UpdateCrosshairPreview()
     {
-        crosshairHint.Text = $"按 {shortcuts[5].Text} 在鼠标所在屏幕中央显示准心，再按一次隐藏。";
+        crosshairHint.Text = $"按 {currentSettings().CrosshairHotkey} 显示准心，实时校准后请保存设置。";
         var style = ReadCrosshair().Validated();
         crosshairPreview.Update(style);
         crosshairDetail.Update(style);
+        if (crosshairPane.Visibility == Visibility.Visible) CrosshairPreviewChanged?.Invoke(style);
     }
 }
