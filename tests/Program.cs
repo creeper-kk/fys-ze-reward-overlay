@@ -115,13 +115,17 @@ using (var maps = new MapParameterRepository(new HttpClient(parameterHandler)))
     await maps.GetAsync(extreme.Map, default);
     Check(parameterHandler.Requests == 1, "cache requests for the same map");
     parameterHandler.Body = parameterConfig.Replace("\"12\"", "\"8\"");
-    Check((await maps.GetAsync("ze_../outside", default)) is { IsTemplate: true, Data.MotherRatio: "8" } &&
-        parameterHandler.LastPath == "/fyscs/cs2/master/2001/csgo/cfg/map-configs/_template.cfg",
-        "unsafe map names can only fetch the template");
+    foreach (var name in new[] { "ze_../outside", "", "_template", "kz_grotto", "de_dust2", "cs_office" })
+    {
+        bool rejectedMap = false;
+        try { await maps.GetAsync(name, default); }
+        catch (ArgumentException) { rejectedMap = true; }
+        Check(rejectedMap && parameterHandler.Requests == 1, "no parameter request for unsupported map: " + name);
+    }
     parameterHandler.Status = HttpStatusCode.NotFound;
-    Check((await maps.GetAsync("ze_lego", default)) is { IsTemplate: true, Data.MotherRatio: "8" } &&
-        (await maps.GetAsync("", default)).IsTemplate && (await maps.GetAsync("kz_grotto", default)).IsTemplate,
-        "unmatched, empty and non-ZE names use the template");
+    Check((await maps.GetAsync("ze_lego", default)).IsTemplate &&
+        parameterHandler.LastPath == "/fyscs/cs2/master/2001/csgo/cfg/map-configs/_template.cfg",
+        "unmatched ZE names use the template");
     parameterHandler.Fail = true;
     Check((await maps.GetAsync("ze_devil_may_cry", default)).Data?.MotherRatio == "7", "use bundled parameters offline");
 }
@@ -155,13 +159,20 @@ Check(!session.Visible, "stage and combat changes cannot reopen a dismissed wind
 session.Update(broadcast with { ServerNumber = 2 }, true);
 Check(session.Visible, "new server shows the same map again");
 session.Update(BroadcastReader.Invalid("disconnect"), true);
-Check(session.Visible, "an open window switches to template data on disconnect");
+Check(!session.Visible, "disconnect dismisses the parameters window");
 session.Update(BroadcastReader.Invalid("disconnect"), true, toggle: true);
 session.Update(broadcast, true);
 Check(session.Visible, "reconnecting can reopen the same map");
 session.Update(broadcast, true, toggle: true);
 session.Update(BroadcastReader.Parse("地图: kz_grotto"), true);
 Check(!session.Visible, "KZ does not auto-open ZE parameters");
+session.Update(BroadcastReader.Parse("地图: kz_grotto"), true, toggle: true);
+Check(!session.Visible, "manual toggle cannot show the ZE template on a KZ map");
+var matchMap = BroadcastReader.Parse("地图: de_mirage") with { Player = PlayerSnapshot.Sample };
+Check(session.Update(matchMap, true) && session.Visible, "GSI can auto-open player data on a competitive map");
+Check(!session.Update(matchMap, true, host: PlayerHost.Rewards) && !session.Visible &&
+    !session.Update(matchMap, true, toggle: true, host: PlayerHost.Rewards), "reward host suppresses the parameter window");
+Check(!session.Update(matchMap with { Player = null }, true, toggle: true), "TXT alone cannot display player stats");
 Check(session.Update(broadcast, true) && !session.Update(broadcast with { StageText = "EX1" }, true) &&
     !session.Update(broadcast with { Kills = 8, CtScore = 4 }, true),
     "start the timer once per map, not on EX, score or combat updates");
@@ -220,6 +231,82 @@ try
         """);
     Check(SteamCs2.FindConfigDirectory(new[] { steam }) == cfg, "locate CS2 from the older Steam library format");
 
+    string? LocateTestGame() => SteamCs2.FindConfigDirectory(new[] { steam });
+    var gsiPath = Path.Combine(cfg, GsiListener.ConfigFileName);
+    var previousConfig = string.Join("\r\n", GsiListener.Config.ReplaceLineEndings("\n").Split('\n')
+        .Where(line => !line.Contains("\"player_weapons\"") && !line.Contains("\"round\"")));
+    string NewProfile(string label) => Directory.CreateDirectory(Path.Combine(temporary, label)).FullName;
+    bool UnexpectedPrompt(GsiSetup _) => throw new Exception("Existing install was asked about GSI");
+    var skipped = NewProfile("skip-gsi");
+    int prompts = 0;
+    using (var firstInstall = new AppUpdates(skipped, null))
+    {
+        Check(!File.Exists(gsiPath) && !File.Exists(Path.Combine(skipped, "update-state.json")),
+            "constructing the updater does not trigger setup or change any files");
+        await firstInstall.PrepareGsiAsync(LocateTestGame, setup =>
+        {
+            prompts++;
+            Check(setup.Status == GsiStatus.Missing && setup.CanConfigure && !File.Exists(gsiPath),
+                "first install detects missing GSI before offering configuration");
+            return false;
+        });
+    }
+    using (var restarted = new AppUpdates(skipped, null))
+        Check(await restarted.PrepareGsiAsync(() => throw new Exception("unexpected rescan"), UnexpectedPrompt) is null &&
+            !File.Exists(gsiPath) && prompts == 1, "skipping GSI is remembered across normal launches");
+    File.WriteAllText(Path.Combine(skipped, "update-state.json"), """{"GsiVersion":"1.4.1.1"}""");
+    using (var upgrade = new AppUpdates(skipped, null))
+        Check((await upgrade.PrepareGsiAsync(LocateTestGame, UnexpectedPrompt))?.Status == GsiStatus.Missing &&
+            !File.Exists(gsiPath), "an upgrade does not create an opted-out config");
+    using (var accept = new AppUpdates(NewProfile("enable-gsi"), null))
+        Check((await accept.PrepareGsiAsync(LocateTestGame, setup => setup.Status == GsiStatus.Missing))?.Status == GsiStatus.Updated &&
+            File.ReadAllText(gsiPath) == GsiListener.Config, "explicit first-install acceptance creates current GSI config");
+    using (var existing = new AppUpdates(NewProfile("existing-gsi"), null))
+    {
+        bool detected = false;
+        await existing.PrepareGsiAsync(LocateTestGame, result => { detected = result.Status == GsiStatus.Current && !result.CanConfigure; return false; });
+        Check(detected, "first install confirms an already configured game");
+    }
+    File.WriteAllText(gsiPath, previousConfig);
+    using (var decline = new AppUpdates(NewProfile("decline-old-gsi"), null))
+    {
+        await decline.PrepareGsiAsync(LocateTestGame, result =>
+        {
+            Check(result.Status == GsiStatus.Legacy && result.CanConfigure, "first install detects legacy integration");
+            return false;
+        });
+        Check(File.ReadAllText(gsiPath) == previousConfig, "first install never rewrites a config on skip");
+    }
+    var previousProfile = NewProfile("previous-version");
+    var oldState = Path.Combine(previousProfile, "update-state.json");
+    File.WriteAllText(oldState, """{"LastShownVersion":"1.4.1.1","DeclinedTag":"v9.0.0"}""");
+    using (var upgrade = new AppUpdates(previousProfile, null))
+        Check((await upgrade.PrepareGsiAsync(LocateTestGame, UnexpectedPrompt))?.Status == GsiStatus.Updated &&
+            File.ReadAllText(gsiPath) == GsiListener.Config &&
+            JsonSerializer.Deserialize<UpdateState>(File.ReadAllText(oldState)) is { DeclinedTag: "v9.0.0", LastShownVersion: "1.4.1.1" } upgraded &&
+            upgraded.GsiVersion == ReleaseCheck.LocalVersion, "legacy upgrade adds weapons and round data without losing update preferences");
+    File.WriteAllText(gsiPath, previousConfig.Replace("        \"player_state\" \"1\"\r\n", ""));
+    var settingsOnly = NewProfile("settings-only");
+    Settings.CreateDefault().Save(settingsOnly);
+    using (var upgrade = new AppUpdates(settingsOnly, null))
+        Check((await upgrade.PrepareGsiAsync(LocateTestGame, UnexpectedPrompt))?.Status == GsiStatus.Updated &&
+            File.ReadAllText(gsiPath) == GsiListener.Config, "pre-updater settings also identify an existing install");
+    Check(!new UpdateState(GsiVersion: "2.0.0").NeedsGsiCheck("1.4.2.0"), "downgrade never rewrites a newer GSI profile");
+    foreach (var change in new[] { previousConfig.Replace("31338", "31337"), previousConfig.Replace("0.1", "0.4"),
+        previousConfig.Replace("\"player_state\" \"1\"", "\"player_state\" \"0\""), previousConfig + "\n// custom" })
+    {
+        File.WriteAllText(gsiPath, change);
+        Check(GsiSetup.Check(LocateTestGame, updateExisting: true).Status == GsiStatus.Custom &&
+            File.ReadAllText(gsiPath) == change, "customized GSI remains byte-for-byte unchanged");
+    }
+    var otherPath = Path.Combine(cfg, "gamestate_integration_other.cfg");
+    File.Move(gsiPath, otherPath);
+    Check(GsiSetup.Check(LocateTestGame, create: true).Status == GsiStatus.OtherFile && !File.Exists(gsiPath),
+        "a renamed config targeting the same endpoint does not get duplicated");
+    Check(GsiSetup.Check(() => null).Status == GsiStatus.GameMissing &&
+        GsiSetup.Check(() => throw new UnauthorizedAccessException()).Status == GsiStatus.Failed,
+        "unavailable game or denied access leaves the rest of the app usable");
+
     const string repository = "https://github.com/creeper-kk/fys-ze-reward-overlay";
     var releaseHandler = new FakeHandler { Body = """{"tag_name":"v1.2.10"}""" };
     using var releaseClient = new HttpClient(releaseHandler);
@@ -251,12 +338,12 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
     Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
         "the final KZ release supersedes the preview build");
-    Check(ReleaseCheck.LocalVersion == "1.4.1.1" &&
-        ReleaseCheck.TryCompare("v1.4.1.1", "1.4.1.0", out int parameterOrder) && parameterOrder > 0 &&
-        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.1.1" } bundledParameters &&
-        bundledParameters.Notes.Contains("摔伤(地图可能有修改)") && bundledParameters.Notes.Contains("40%") &&
-        ReleaseCheck.GetBundledRelease("1.4.1.0") is null,
-        "the scale and fall damage release ships its own offline announcement and supersedes the previous version");
+    Check(ReleaseCheck.LocalVersion == "1.4.2.0" &&
+        ReleaseCheck.TryCompare("v1.4.2.0", "1.4.1.1", out int parameterOrder) && parameterOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.2.0" } bundledParameters &&
+        bundledParameters.Notes.Contains("玩家数据") && bundledParameters.Notes.Contains("Ctrl+Alt+K") &&
+        ReleaseCheck.GetBundledRelease("1.4.1.1") is null,
+        "the player stats and crosshair build ships its own offline notes");
     releaseHandler.Status = HttpStatusCode.OK;
     releaseHandler.Body = """{"tag_name":"latest"}""";
     bool invalidRelease = false;
@@ -443,6 +530,16 @@ try
     Check(loaded.RowSpacing == 0 && loaded.ColumnSpacing == 0, "old settings retain the default spacing");
     Check(loaded.ValueAlignment == RewardValueAlignment.Right, "old settings retain right-aligned values");
     Check(loaded.StageUpHotkey == "Shift+=" && loaded.StageDownHotkey == "Shift+-", "old settings receive the default stage hotkeys");
+    Check(loaded.Crosshair == new CrosshairAppearance() && loaded.Hotkeys[5] == "Ctrl+Alt+K" &&
+        Shortcut.TryParse(loaded.CrosshairHotkey, out var crossKey) && crossKey == new Shortcut(3, 0x4b),
+        "legacy profiles get the Ctrl+Alt+K crosshair shortcut");
+    File.WriteAllText(legacyProfile, """{"StageUpHotkey":"alt+ctrl+k","MoveHotkey":"Ctrl+Alt+Shift+K"}""");
+    var crosshairMigration = Settings.Import(legacyProfile);
+    Check(crosshairMigration.StageUpHotkey == "alt+ctrl+k" && crosshairMigration.CrosshairHotkey == "Ctrl+Alt+F1",
+        "crosshair migration preserves custom bindings including inactive GSI shortcuts");
+    File.WriteAllText(legacyProfile, """{"Crosshair":{"Shape":99,"Color":null,"Size":0,"Thickness":20,"Gap":-1,"Opacity":120}}""");
+    Check(Settings.Import(legacyProfile).Crosshair is { Shape: CrosshairShape.Cross, Color: CrosshairAppearance.DefaultColor,
+        Size: 1, Thickness: 8, Gap: 0, Opacity: 100 }, "bound imported crosshair options and reject invalid colors");
     Check(loaded.GlobalTextStyle == new OverlayTextStyle() && loaded.FieldTextStyles.Count == 0, "existing settings keep the original per-field typography");
     Check(loaded.PollIntervalMilliseconds == 600 && loaded.RewardRefreshMinutes == 10 &&
         loaded.HiddenFields == new Settings().HiddenFields && loaded.OverlayFontFamily == FontCatalog.DefaultName && !loaded.ObsEnabled,
@@ -456,15 +553,27 @@ try
     settings.ObsEnabled = true;
     settings.MapParametersHotkey = "NumPad3";
     settings.MoveMapParametersHotkey = "NumPad4";
+    settings.CrosshairHotkey = "Ctrl+F3";
+    settings.Crosshair = new() { Shape = CrosshairShape.CrossDot, Color = "#12BCDE", Size = 13, Gap = 0, Thickness = 3,
+        Opacity = 75, Outline = true, OutlineColor = "#014256", OutlineOpacity = 26, TShape = true };
+    settings.PlayerAppearance = new() { Host = PlayerHost.Rewards, HiddenFields = [PlayerField.Health],
+        Styles = new() { [PlayerField.Global] = new(Size: 22), [PlayerField.Kills] = new(Color: "#ab12cd") } };
     settings.MapParametersPosition = new ParameterPosition(-1120, 250);
     settings.AutoShowMapParameters = true;
     settings.MoveHotkey = "Alt+O";
     settings.Export(exported);
     var imported = Settings.Import(exported);
-    Check(imported is { MapParametersHotkey: "NumPad3", AutoShowMapParameters: true, MoveHotkey: "Alt+O", ActiveHotkeyCount: 7 } &&
+    Check(imported.Hotkeys[5] == "Ctrl+F3" && imported.Crosshair == settings.Crosshair, "custom crosshair settings survive export and import");
+    var playerCopy = imported.Copy();
+    playerCopy.PlayerAppearance.HiddenFields.Clear();
+    playerCopy.PlayerAppearance.Styles.Clear();
+    Check(imported.PlayerAppearance.Host == PlayerHost.Rewards && imported.PlayerAppearance.HiddenFields.SetEquals([PlayerField.Health]) &&
+        imported.PlayerAppearance.Style(PlayerField.Kills) is { Color: "#AB12CD", Size: 22 } &&
+        imported.PlayerAppearance.Style(PlayerField.Deaths).Size == 22, "player host, field toggles and per-stat typography persist independently");
+    Check(imported is { MapParametersHotkey: "NumPad3", AutoShowMapParameters: true, MoveHotkey: "Alt+O", ActiveHotkeyCount: 8 } &&
         imported.Hotkeys[3] == "NumPad3", "saved map shortcut and preference survive import and do not trigger migration");
     Check(imported.MapParametersPosition == new ParameterPosition(-1120, 250) && imported.MoveMapParametersHotkey == "NumPad4" &&
-        imported.Hotkeys[4] == "NumPad4" && imported.Hotkeys[5] == settings.StageUpHotkey && imported.Hotkeys[6] == settings.StageDownHotkey,
+        imported.Hotkeys[4] == "NumPad4" && imported.Hotkeys[6] == settings.StageUpHotkey && imported.Hotkeys[7] == settings.StageDownHotkey,
         "parameter position and hotkey are independent and precede both GSI shortcuts");
     imported.Export(exported);
     Check(imported.MapSource == MapSource.Gsi && imported.BroadcastPath == "" && imported.Left == -100 &&
@@ -472,6 +581,13 @@ try
         imported.TextStyleFor(OverlayField.Unavailable).Color == "#ABCDEF",
         "configuration round trip preserves source, window placement, lock and appearance");
     var defaultSettings = Settings.Load(Path.Combine(temporary, "fresh"));
+    PlayerField[] defaultPlayerFields = [PlayerField.Kills, PlayerField.Deaths, PlayerField.Assists, PlayerField.HeadshotRate,
+        PlayerField.KD, PlayerField.KDA, PlayerField.Headshots, PlayerField.RoundKills];
+    Check(PlayerItem.All.Where(i => !defaultSettings.PlayerAppearance.HiddenFields.Contains(i.Field)).Select(i => i.Field)
+        .SequenceEqual(defaultPlayerFields) && PlayerItem.All.Where(i => i.Default).Select(i => i.Field).SequenceEqual(defaultPlayerFields),
+        "new profiles and restore defaults show exactly the eight chosen player stats");
+    Check(PlayerItem.All.Count(i => i.Common) == 10 && PlayerItem.All.Any(i => i.Common && i.Field == PlayerField.Mvps),
+        "the original common-fields preset remains available independently");
     Check(defaultSettings is { AutoCloseMapParameters: false, MapParametersCloseSeconds: 10 } &&
         defaultSettings.MapParametersAppearance.Style(ParameterText.Value).Size == 17 &&
         defaultSettings.GlobalTextStyle.Size == 28, "independent map appearance and opt-in 10 second timeout");
@@ -512,7 +628,8 @@ try
     parameterSettings.Export(parameterPath);
     Check(Settings.Import(parameterPath).MapParametersCloseSeconds == 60, "map timeout cannot exceed a minute");
     Check(defaultSettings.ToggleHotkey == "Alt+P" && defaultSettings.MoveHotkey == "Alt+M" &&
-        defaultSettings.MapParametersHotkey == "Alt+O" && !defaultSettings.AutoShowMapParameters && defaultSettings.ActiveHotkeyCount == 5 &&
+        defaultSettings.MapParametersHotkey == "Alt+O" && !defaultSettings.AutoShowMapParameters && defaultSettings.ActiveHotkeyCount == 6 &&
+        defaultSettings.Hotkeys[5] == "Ctrl+Alt+K" &&
         defaultSettings.Hotkeys[4] == "Alt+N" && defaultSettings.MapParametersPosition is null &&
         defaultSettings.Scale == 0.85 && defaultSettings.RowSpacing == 6 && defaultSettings.ColumnSpacing == -24 &&
         defaultSettings.ValueAlignment == RewardValueAlignment.Left && defaultSettings.GlobalTextStyle.Size == 28 &&
@@ -605,6 +722,68 @@ try
         clock.Advance(TimeSpan.FromSeconds(15));
         Check(gsi.Read(input) is { Map: "", Stage: null, RoundDamage: null } && gsi.CurrentRoundDamage is null && gsi.CurrentMap == "",
             "expired GSI snapshot clears both the old TXT stage and native damage");
+        Check(gsi.OverlayMap is null && GsiListener.Config.Contains("\"player_weapons\"") && GsiListener.Config.Contains("\"round\""),
+            "expired overlay can fall back to TXT and new GSI config requests weapons and round status");
+        const string competitive = """
+            {"map":{"name":"workshop/123/DE_MIRAGE","round":4,"phase":"live","mode":"competitive",
+              "team_ct":{"score":3},"team_t":{"score":1}},"round":{"phase":"live","bomb":"planted"},
+             "provider":{"steamid":"101"},"player":{"steamid":"101","name":"tester","team":"CT",
+              "match_stats":{"kills":6,"deaths":3,"assists":3,"mvps":1,"score":15},
+              "state":{"health":90,"armor":0,"helmet":false,"money":400,"round_kills":2,"round_killhs":1,"round_totaldmg":110},
+              "weapons":{"weapon_0":{"name":"weapon_knife","state":"holstered"},
+                "weapon_1":{"name":"weapon_ak47","state":"active","ammo_clip":20,"ammo_reserve":63,"ammo_clip_max":30}}}}
+            """;
+        Check(await Push(competitive) == HttpStatusCode.OK && gsi.OverlayMap?.Map == "de_mirage" &&
+            (gsi.OverlayMap ?? BroadcastReader.Read(input)).Player is not null, "live GSI map wins over a stale ZE text file");
+        var player = gsi.OverlayMap!.Player!;
+        Check(player[PlayerField.Kills] == "6" && player[PlayerField.Deaths] == "3" && player[PlayerField.Assists] == "3" &&
+            player[PlayerField.KD] == "2.00" && player[PlayerField.KDA] == "3.00" && player[PlayerField.HeadshotRate] == "50%" &&
+            player[PlayerField.Scoreboard] == "3 / 1" && player[PlayerField.Bomb] == "已安放", "match stats and observed headshot rate");
+        Check(player[PlayerField.Health] == "90" && player[PlayerField.Armor] == "0" && player[PlayerField.Helmet] == "无" &&
+            player[PlayerField.Weapon] == "AK47" && player[PlayerField.Clip] == "20" && player[PlayerField.DefuseKit] == "—",
+            "current weapon and player state distinguish unavailable readings from false and zero");
+        await Push(competitive);
+        await Push(competitive.Replace("\"round\":4", "\"round\":5"));
+        Check(gsi.OverlayMap!.Player![PlayerField.Headshots] == "1", "repeat snapshots and early round changes do not double-count");
+        await Push(competitive.Replace("\"round\":4", "\"round\":5").Replace("\"kills\":6", "\"kills\":7").Replace("round_kills\":2", "round_kills\":1"));
+        Check(gsi.OverlayMap!.Player![PlayerField.HeadshotRate] == "66.7%", "new round adds only newly observed kills");
+        await Push(competitive.Replace("\"provider\":{\"steamid\":\"101\"", "\"provider\":{\"steamid\":\"102\""));
+        Check(gsi.OverlayMap!.Player![PlayerField.Kills] == "—" && gsi.OverlayMap.Player[PlayerField.Name] == "—",
+            "spectated player stats are excluded");
+        await Push(competitive.Replace("DE_MIRAGE", "cs_office").Replace("round_killhs\":1", "round_killhs\":0"));
+        Check(gsi.OverlayMap is { Map: "cs_office", Player: not null } office && office.Player[PlayerField.Headshots] == "0" &&
+            office.Player[PlayerField.HeadshotRate] == "0%", "cs_ transition resets observed stats");
+        await Push("""{"map":{"name":"cs_office"},"player":{"match_stats":{"kills":0,"deaths":0},"state":{"round_kills":0,"round_killhs":0}}}""");
+        Check(gsi.OverlayMap!.Player![PlayerField.HeadshotRate] == "—" && gsi.OverlayMap.Player[PlayerField.KD] == "0.00",
+            "zero kills have no percentage and zero deaths remain finite");
+        const string completePlayer = """
+            {"map":{"name":"de_nuke","mode":"competitive","phase":"live","round":6,"team_ct":{"score":3},"team_t":{"score":3}},
+             "round":{"phase":"over","bomb":"defused","win_team":"CT"},"provider":{"steamid":"101"},
+             "player":{"steamid":"101","name":"Player","clan":"Test","team":"CT","observer_slot":3,"activity":"playing","xpoverload":1,
+               "match_stats":{"kills":12,"assists":3,"deaths":5,"mvps":2,"score":30},
+               "state":{"health":64,"armor":80,"helmet":true,"defusekit":true,"money":2600,"equip_value":5400,
+                 "flashed":0,"smoked":0,"burning":0,"round_kills":3,"round_killhs":2,"round_totaldmg":232},
+               "weapons":{"weapon_0":{"name":"weapon_m4a1_silencer","state":"reloading","type":"Rifle","paintkit":"default",
+                 "ammo_clip":3,"ammo_clip_max":20,"ammo_reserve":73}}}}
+            """;
+        await Push(completePlayer);
+        var complete = gsi.OverlayMap!.Player!;
+        Check(PlayerItem.All.Length == 45 && PlayerItem.All.All(i => complete[i.Field] != "—" &&
+            PlayerAppearance.Labels.ContainsKey(i.Field)) && complete[PlayerField.Weapon] == "M4A1-S",
+            "all 45 selectable player fields have live values and independent typography targets");
+        await Push(completePlayer.Replace("\"kills\":12", "\"kills\":13"));
+        Check(gsi.OverlayMap!.Player![PlayerField.Headshots] == "2", "scoreboard-only event cannot duplicate round headshots");
+        await Push(completePlayer.Replace("\"kills\":12", "\"kills\":13").Replace("round_kills\":3", "round_kills\":4"));
+        Check(gsi.OverlayMap!.Player![PlayerField.HeadshotRate] == "50%", "round stats catch up to a delayed scoreboard");
+        clock.Advance(TimeSpan.FromSeconds(15));
+        Check(gsi.OverlayMap is null, "expired data clears the player overlay");
+        await Push(completePlayer.Replace("\"round\":6", "\"round\":7").Replace("\"kills\":12", "\"kills\":14")
+            .Replace("round_kills\":3", "round_kills\":1").Replace("round_killhs\":2", "round_killhs\":1"));
+        Check(gsi.OverlayMap!.Player![PlayerField.HeadshotRate] == "100%", "same-map reconnect clears previously observed kills");
+        await Push("""{"map":{"name":"kz_cherry"}}""");
+        Check(gsi.OverlayMap is { Map: "kz_cherry", Player: null, IsZe: false }, "KZ clears player data without becoming a ZE map");
+        await Push("{}");
+        Check((gsi.OverlayMap ?? BroadcastReader.Read(input)).Map == "", "fresh disconnect suppresses stale map fallback");
     }
 
     var kzHandler = new FakeHandler { Body = """

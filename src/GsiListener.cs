@@ -20,6 +20,9 @@ public sealed class GsiListener : IDisposable
     private readonly TimeProvider clock;
     private readonly TaskCompletionSource firstUpdate = new(TaskCreationOptions.RunContinuationsAsynchronously);
     private MapUpdate? latest;
+    private PlayerStats? playerStats;
+    internal event Action? MapChanged;
+    internal event Action? PlayerChanged;
     internal event Action<bool, bool>? CombatStatsChanged;
     internal enum ConnectionState { Waiting, Receiving, TimedOut }
     internal ConnectionState State
@@ -67,6 +70,8 @@ public sealed class GsiListener : IDisposable
                 "player_id" "1"
                 "player_match_stats" "1"
                 "player_state" "1"
+                "player_weapons" "1"
+                "round" "1"
             }
         }
         """;
@@ -102,6 +107,17 @@ public sealed class GsiListener : IDisposable
     }
 
     internal void WaitForUpdate() => firstUpdate.Task.Wait(Expiry);
+
+    // A fresh menu/disconnect packet must not resurrect an old TXT map.
+    internal Broadcast? OverlayMap
+    {
+        get
+        {
+            var update = Volatile.Read(ref latest);
+            if (update is null || IsExpired(update)) return null;
+            return new Broadcast(update.Map, "", null, "", "") { ServerNumber = update.ServerNumber, Player = update.Player };
+        }
+    }
 
     public Broadcast Read(string broadcastPath)
     {
@@ -145,12 +161,11 @@ public sealed class GsiListener : IDisposable
         node.ValueKind == JsonValueKind.Object && node.TryGetProperty("steamid", out var id) &&
         id.ValueKind == JsonValueKind.String ? id.GetString() : null;
 
-    private static (int? Kills, int? RoundDamage) ReadCombatStats(JsonElement root)
+    private static bool IsLocalPlayer(JsonElement root, out JsonElement player)
     {
-        if (!root.TryGetProperty("player", out var player) || player.ValueKind != JsonValueKind.Object) return default;
-        if (root.TryGetProperty("provider", out var provider) && SteamId(provider) is string localId &&
-            SteamId(player) != localId) return default;
-        return (ReadStat(player, "match_stats", "kills"), ReadStat(player, "state", "round_totaldmg"));
+        if (!root.TryGetProperty("player", out player) || player.ValueKind != JsonValueKind.Object) return false;
+        return !root.TryGetProperty("provider", out var provider) || SteamId(provider) is not string localId ||
+            SteamId(player) == localId;
     }
 
     private static int? ReadStat(JsonElement player, string group, string field) =>
@@ -208,11 +223,19 @@ public sealed class GsiListener : IDisposable
                     score.TryGetInt32(out int points) && points is >= 0 and < int.MaxValue)
                     ctScore = points;
             }
-            var (kills, roundDamage) = ReadCombatStats(root);
-            var update = new MapUpdate(name, FysServer.ParseNumber(raw), ctScore, kills, roundDamage, clock.GetTimestamp());
-            var previous = Interlocked.Exchange(ref latest, update);
-            bool scopeChanged = previous is null || previous.Map != update.Map || previous.ServerNumber != update.ServerNumber ||
+            bool local = IsLocalPlayer(root, out var player);
+            int? kills = local ? ReadStat(player, "match_stats", "kills") : null;
+            int? roundDamage = local ? ReadStat(player, "state", "round_totaldmg") : null;
+            var previous = Volatile.Read(ref latest);
+            var server = FysServer.ParseNumber(raw);
+            bool scopeChanged = previous is null || previous.Map != name || previous.ServerNumber != server ||
                 IsExpired(previous);
+            if (scopeChanged) playerStats = PlayerStats.Supports(name) ? new() : null;
+            var snapshot = playerStats?.Read(root, name, local);
+            var update = new MapUpdate(name, server, ctScore, kills, roundDamage, snapshot, clock.GetTimestamp());
+            Volatile.Write(ref latest, update);
+            if (scopeChanged) MapChanged?.Invoke();
+            else if (snapshot is not null) PlayerChanged?.Invoke();
             bool killsChanged = previous?.Kills != kills || (kills.HasValue && scopeChanged);
             bool damageChanged = previous?.RoundDamage != roundDamage || (roundDamage.HasValue && scopeChanged);
             if (killsChanged || damageChanged) CombatStatsChanged?.Invoke(killsChanged, damageChanged);
@@ -223,5 +246,6 @@ public sealed class GsiListener : IDisposable
 
     public void Dispose() => listener.Close();
 
-    private sealed record MapUpdate(string Map, int? ServerNumber, int? CtScore, int? Kills, int? RoundDamage, long ReceivedAt);
+    private sealed record MapUpdate(string Map, int? ServerNumber, int? CtScore, int? Kills, int? RoundDamage,
+        PlayerSnapshot? Player, long ReceivedAt);
 }

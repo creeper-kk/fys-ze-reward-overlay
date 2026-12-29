@@ -103,7 +103,7 @@ public sealed partial class SettingsWindow : Window
     private readonly DockPanel editor = new();
     private readonly DockPanel rightPane = new() { Margin = new Thickness(4, 8, 22, 20) };
     private readonly Border integration;
-    private readonly TextBox[] shortcuts = new TextBox[7];
+    private readonly TextBox[] shortcuts = new TextBox[8];
     private readonly CheckBox autoShowMapParameters = new() { Tag = "关闭", Content = "开启" };
     private readonly TextBlock inferredStage = OverlayWindow.Text("等待比分推断关卡", 11, "#A1A1AA");
     private readonly Slider opacity = new() { Minimum = 0, Maximum = 95, TickFrequency = 5, IsSnapToTickEnabled = true };
@@ -228,7 +228,7 @@ public sealed partial class SettingsWindow : Window
         DockPanel.SetDock(backgrounds, Dock.Top);
         parameterPane.Children.Add(backgrounds);
         parameterPane.Children.Add(parameterCanvas);
-        rightPane.Children.Add(new Grid { Children = { preview, kzMapPanel, parameterPane } });
+        rightPane.Children.Add(new Grid { Children = { preview, kzMapPanel, parameterPane, crosshairPane, playerPane } });
         Grid.SetRow(rightPane, 1);
         Grid.SetColumn(rightPane, 2);
         root.Children.Add(rightPane);
@@ -266,7 +266,7 @@ public sealed partial class SettingsWindow : Window
         gsiActions.Children.Add(Button("手动配置", SaveGsiConfig, false));
         gsiPanel.Children.Add(gsiActions);
         gsiPanel.Children.Add(gsiConfigStatus);
-        Note(gsiPanel, @"自动配置会写入并打开 CS2 的 game\csgo\cfg 文件夹。配置后重启 CS2。");
+        Note(gsiPanel, @"GSI 可选。自动配置会写入 CS2 的 game\csgo\cfg 文件夹。升级时自动更新已有的标准配置，已运行的 CS2 需重启。");
         var adjustments = new WrapPanel { IsEnabled = false, Margin = new Thickness(0, 0, 0, 8) };
         if (adjustStage is not null)
         {
@@ -319,6 +319,7 @@ public sealed partial class SettingsWindow : Window
         var appearance = AddOverlayTabs(panel);
         rewardTab = appearance.RewardTab;
         parameterTab = appearance.ParameterTab;
+        playerTab = appearance.PlayerTab;
         panel = appearance.Rewards;
         Label(panel, "布局");
         AddSlider(panel, "上下行间距", rowSpacing, "增加相邻显示行之间的距离", " px");
@@ -360,6 +361,7 @@ public sealed partial class SettingsWindow : Window
         AddSlider(panel, "整体缩放", parameterScale, "缩放地图参数和关闭提示");
         AddFontPicker(panel, parameterFonts);
         parameterStyles = new(this, panel, ParameterAppearance.Labels, ParameterAppearance.DefaultFor);
+        playerStyles = BuildPlayerEditor(appearance.Player);
         parameterFonts.SelectionChanged += (_, _) => UpdatePreview();
         foreach (var slider in new[] { parameterSeconds, parameterOpacity, parameterScale, parameterSpacing })
             slider.ValueChanged += (_, _) => UpdatePreview();
@@ -367,6 +369,8 @@ public sealed partial class SettingsWindow : Window
         panel = AddPage("显示信息", "\uE890");
         var display = AddOverlayTabs(panel);
         displayParameterTab = display.ParameterTab;
+        displayPlayerTab = display.PlayerTab;
+        BuildPlayerFields(display.Player);
         BuildParameterFields(display.Parameters);
         panel = display.Rewards;
         Label(panel, "开启要在悬浮窗中显示的项目");
@@ -405,6 +409,7 @@ public sealed partial class SettingsWindow : Window
         Note(panel, "“当前无法获取该地图信息”仍会显示。拖动模式下可右键悬浮窗打开操作菜单。");
 
         AddKzPage();
+        AddCrosshairPage();
 
         shortcutPageIndex = pages.Count;
         panel = AddPage("快捷键", "\uE765");
@@ -412,7 +417,7 @@ public sealed partial class SettingsWindow : Window
         var tip = OverlayWindow.Text("点击输入框后按单键或组合键。单键会在整个桌面生效，建议避开常用输入键。", 11, "#A1A1AA");
         tip.TextWrapping = TextWrapping.Wrap;
         tip.Margin = new Thickness(0, 0, 0, 9); panel.Children.Add(tip);
-        string[] labels = { "显示 / 隐藏奖励与 KZ", "拖动 / 锁定奖励与 KZ", "打开设置", "显示 / 关闭地图参数", "拖动 / 锁定地图参数", "提高推断关卡", "降低推断关卡" };
+        string[] labels = { "显示 / 隐藏奖励与 KZ", "拖动 / 锁定奖励与 KZ", "打开设置", "显示 / 关闭地图参数", "拖动 / 锁定地图参数", "显示 / 隐藏屏幕准心", "提高推断关卡", "降低推断关卡" };
         for (int i = 0; i < shortcuts.Length; i++)
         {
             var row = new Grid { Margin = new Thickness(0, 0, 0, 9) };
@@ -437,7 +442,8 @@ public sealed partial class SettingsWindow : Window
         shortcutNote.TextWrapping = TextWrapping.Wrap;
         shortcutNote.Margin = new Thickness(0, 1, 0, 15); panel.Children.Add(shortcutNote);
         Label(panel, "地图参数");
-        panel.Children.Add(CreateSwitchRow("进服或切图时自动显示地图参数", autoShowMapParameters, new Thickness(0, 0, 0, 6)));
+        panel.Children.Add(CreateSwitchRow("进服或切图时自动显示参数窗", autoShowMapParameters, new Thickness(0, 0, 0, 6)));
+        Note(panel, "参数窗优先使用 GSI 地图名。ze_ 显示地图参数，de_ 和 cs_ 可显示玩家数据，其余地图不打开。");
         AddConfigurationPage();
         gsiStatus.Margin = new Thickness(11, 0, 0, 8);
         sidebarFooter.Children.Add(gsiStatus);
@@ -465,29 +471,40 @@ public sealed partial class SettingsWindow : Window
         SelectPage(initial.MapSource == MapSource.Broadcast && BroadcastReader.Read(initial.BroadcastPath).FileUnavailable ? 0 : 1);
     }
 
-    private (StackPanel Rewards, StackPanel Parameters, RadioButton RewardTab, RadioButton ParameterTab) AddOverlayTabs(StackPanel page)
+    private (StackPanel Rewards, StackPanel Parameters, StackPanel Player, RadioButton RewardTab,
+        RadioButton ParameterTab, RadioButton PlayerTab) AddOverlayTabs(StackPanel page)
     {
         int index = pages.Count - 1;
         var group = "OverlayTabs" + index;
         var rewards = Option("奖励与 KZ 悬浮窗", group);
         var parameters = Option("地图参数悬浮窗", group);
+        var player = Option("玩家数据悬浮窗", group);
+        foreach (var tab in new[] { rewards, parameters, player })
+        {
+            tab.Padding = new Thickness(3, 6, 3, 6);
+            tab.Content = new Viewbox { StretchDirection = StretchDirection.DownOnly,
+                Child = OverlayWindow.Text((string)tab.Content, 13, "#E6E6EB") };
+        }
         page.Children.Add(new UniformGrid
         {
-            Rows = 1, Margin = new Thickness(0, 0, 0, 16), Children = { rewards, parameters }
+            Rows = 1, Margin = new Thickness(0, 0, 0, 16), Children = { rewards, parameters, player }
         });
         var rewardPanel = new StackPanel();
         var parameterPanel = new StackPanel { Visibility = Visibility.Collapsed };
+        var playerPanel = new StackPanel { Visibility = Visibility.Collapsed };
         page.Children.Add(rewardPanel);
         page.Children.Add(parameterPanel);
+        page.Children.Add(playerPanel);
         rewards.IsChecked = true;
-        rewards.Checked += (_, _) => Switch(false);
-        parameters.Checked += (_, _) => Switch(true);
-        return (rewardPanel, parameterPanel, rewards, parameters);
+        rewards.Checked += (_, _) => Switch(rewardPanel);
+        parameters.Checked += (_, _) => Switch(parameterPanel);
+        player.Checked += (_, _) => Switch(playerPanel);
+        return (rewardPanel, parameterPanel, playerPanel, rewards, parameters, player);
 
-        void Switch(bool showParameters)
+        void Switch(StackPanel selected)
         {
-            rewardPanel.Visibility = showParameters ? Visibility.Collapsed : Visibility.Visible;
-            parameterPanel.Visibility = showParameters ? Visibility.Visible : Visibility.Collapsed;
+            foreach (var child in new[] { rewardPanel, parameterPanel, playerPanel })
+                child.Visibility = child == selected ? Visibility.Visible : Visibility.Collapsed;
             SelectPage(index);
             pages[index].Page.ScrollToTop();
         }
@@ -830,6 +847,8 @@ public sealed partial class SettingsWindow : Window
         kzMode.IsEnabled = next.KzEnabled;
         var hotkeys = next.Hotkeys;
         for (int i = 0; i < shortcuts.Length; i++) shortcuts[i].Text = hotkeys[i];
+        LoadCrosshair(next.Crosshair);
+        LoadPlayer(next.PlayerAppearance);
         opacity.Value = next.BackgroundOpacity * 100;
         scale.Value = next.Scale * 100;
         rowSpacing.Value = next.RowSpacing;
@@ -915,6 +934,7 @@ public sealed partial class SettingsWindow : Window
         title.Margin = new Thickness(0, 16, 0, 8);
         (string Version, string Summary)[] releases =
         [
+            ("1.4.2.0", "首次安装可选择是否配置 GSI，升级时自动更新已有的标准配置。地图参数仅在 ZE 地图显示。de_ 和 cs_ 地图支持玩家数据悬浮窗，可恢复默认八项。按 Ctrl+Alt+K 开关自定义准心。"),
             ("1.4.1.1", "地图参数窗将摔伤标为「摔伤(地图可能有修改)」。奖励与 KZ 窗、地图参数窗的整体缩放最低可调至 40%。"),
             ("1.4.1.0", "地图参数窗新增「底部关闭提示」开关。隐藏提示后，窗口会自动缩短，关闭快捷键仍然有效。"),
             ("1.4.0.1", "按 Alt+O 查看 ZE 地图参数，Alt+N 拖动或锁定参数窗。奖励和 KZ 窗默认改用 Alt+M 拖动。参数窗可独立设置外观、显示项、自动显示和定时关闭。")
@@ -1146,6 +1166,8 @@ public sealed partial class SettingsWindow : Window
         var draft = ReadAppearance();
         preview.Update(draft, rewardStyles.Target);
         if (parameterPane.Visibility == Visibility.Visible) UpdateParameterPreview();
+        if (crosshairPane.Visibility == Visibility.Visible) UpdateCrosshairPreview();
+        if (playerPane.Visibility == Visibility.Visible) UpdatePlayerPreview();
     }
 
     private ParameterAppearance ReadParameterAppearance() => new()
@@ -1247,8 +1269,14 @@ public sealed partial class SettingsWindow : Window
         bool parameterEditor = (index == 1 && parameterTab.IsChecked == true) ||
             (index == 2 && displayParameterTab.IsChecked == true);
         bool showParameters = index == shortcutPageIndex || parameterEditor;
-        preview.Visibility = kz || showParameters ? Visibility.Collapsed : Visibility.Visible;
-        integration.Visibility = kz || parameterEditor ? Visibility.Collapsed : Visibility.Visible;
+        bool crosshair = index == crosshairPageIndex;
+        bool player = index == 1 && playerTab.IsChecked == true || index == 2 && displayPlayerTab.IsChecked == true;
+        playerPane.Visibility = player ? Visibility.Visible : Visibility.Collapsed;
+        if (player) UpdatePlayerPreview();
+        crosshairPane.Visibility = crosshair ? Visibility.Visible : Visibility.Collapsed;
+        if (crosshair) UpdateCrosshairPreview();
+        preview.Visibility = kz || showParameters || crosshair || player ? Visibility.Collapsed : Visibility.Visible;
+        integration.Visibility = kz || parameterEditor || crosshair || player ? Visibility.Collapsed : Visibility.Visible;
         parameterPane.Visibility = showParameters ? Visibility.Visible : Visibility.Collapsed;
         if (showParameters) UpdateParameterPreview();
         kzMapPanel.Visibility = kz ? Visibility.Visible : Visibility.Collapsed;
@@ -1303,7 +1331,7 @@ public sealed partial class SettingsWindow : Window
         mapSourceHint.Text = usesGsi
             ? "地图由 GSI 读取。关卡优先使用匹配的叠层文本，其次使用单关奖励配置或 CT 比分。"
             : "地图和关卡均从直播助手叠层文本读取。";
-        gsiConfigLabel.Text = usesGsi ? "CS2 GSI 配置" : "CS2 GSI 配置（用于击杀估算与 KZ 地图探测）";
+        gsiConfigLabel.Text = "CS2 GSI 配置（地图识别、玩家数据与 KZ 探测）";
         broadcastPathLabel.Text = usesGsi ? "叠层文本路径（可选，用于读取关卡）" : "叠层文本路径";
         gsiStageControls.Visibility = usesGsi ? Visibility.Visible : Visibility.Collapsed;
         if (!usesGsi && string.IsNullOrWhiteSpace(path.Text)) path.Text = BroadcastFiles.DefaultPath;
@@ -1376,28 +1404,22 @@ public sealed partial class SettingsWindow : Window
         status.Text = "正在查找 CS2 配置文件夹…";
         try
         {
-            string? directory = await Task.Run(() =>
-            {
-                var config = SteamCs2.FindConfigDirectory();
-                if (config is not null)
-                    AtomicFile.Write(Path.Combine(config, GsiListener.ConfigFileName), GsiListener.Config);
-                return config;
-            });
-            if (directory is null)
+            var setup = await Task.Run(() => GsiSetup.Check(SteamCs2.FindConfigDirectory, updateExisting: true, create: true));
+            if (setup.DirectoryPath is not { } directory || setup.Status is not (GsiStatus.Current or GsiStatus.Updated))
             {
                 status.Foreground = OverlayWindow.Brush("#FFC2BC");
-                status.Text = "未找到 CS2 的 cfg 文件夹。请确认 Steam 已完成安装，或使用手动配置。";
+                status.Text = setup.Description;
                 return;
             }
+            status.Foreground = OverlayWindow.Brush("#A4ED86");
+            status.Text = setup.Description;
             try
             {
                 Process.Start(new ProcessStartInfo(directory) { UseShellExecute = true });
-                status.Foreground = OverlayWindow.Brush("#A4ED86");
-                status.Text = "GSI 配置已保存，已打开 cfg 文件夹。请重启 CS2。";
             }
             catch (Win32Exception)
             {
-                status.Text = $"GSI 配置已保存，请重启 CS2。请在资源管理器中打开 {directory}。";
+                status.Text += $" 请在资源管理器中打开 {directory}。";
             }
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or System.Security.SecurityException)
@@ -1486,6 +1508,15 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         var next = ReadAppearance();
+        foreach (var color in new[] { crosshairColor, outlineColor })
+        {
+            if (OverlayTextStyle.IsValidColor(color.Text.Trim())) continue;
+            SelectPage(crosshairPageIndex);
+            SetError("准心和轮廓颜色请输入 #RRGGBB 或点击色块选色。");
+            color.Focus();
+            return;
+        }
+        next.Crosshair = ReadCrosshair();
         foreach (var (token, color) in kzColorDrafts)
         {
             if (color.Length == 0 || OverlayTextStyle.IsValidColor(color)) continue;
@@ -1497,7 +1528,9 @@ public sealed partial class SettingsWindow : Window
             return;
         }
         if (!rewardStyles.Validate(() => { SelectPage(1); rewardTab.IsChecked = true; }) ||
-            !parameterStyles.Validate(() => { SelectPage(1); parameterTab.IsChecked = true; })) return;
+            !parameterStyles.Validate(() => { SelectPage(1); parameterTab.IsChecked = true; }) ||
+            !playerStyles.Validate(() => { SelectPage(1); playerTab.IsChecked = true; })) return;
+        next.PlayerAppearance = ReadPlayer();
         next.AutoCloseMapParameters = parameterAutoClose.IsChecked == true;
         next.MapParametersCloseSeconds = (int)parameterSeconds.Value;
         next.MapParametersAppearance = ReadParameterAppearance();
@@ -1527,8 +1560,9 @@ public sealed partial class SettingsWindow : Window
         draft.MapParametersHotkey = shortcuts[3].Text;
         draft.AutoShowMapParameters = autoShowMapParameters.IsChecked == true;
         draft.MoveMapParametersHotkey = shortcuts[4].Text;
-        draft.StageUpHotkey = shortcuts[5].Text;
-        draft.StageDownHotkey = shortcuts[6].Text;
+        draft.CrosshairHotkey = shortcuts[5].Text;
+        draft.StageUpHotkey = shortcuts[6].Text;
+        draft.StageDownHotkey = shortcuts[7].Text;
         draft.BackgroundOpacity = opacity.Value / 100;
         draft.Scale = scale.Value / 100;
         draft.RowSpacing = (int)rowSpacing.Value;
@@ -1563,6 +1597,12 @@ public sealed partial class SettingsWindow : Window
     {
         SelectPage(2);
         displayParameterTab.IsChecked = true;
+    }
+
+    internal void PreviewPlayer(bool fields)
+    {
+        SelectPage(fields ? 2 : 1);
+        (fields ? displayPlayerTab : playerTab).IsChecked = true;
     }
 
     internal int PageCount => pages.Count;

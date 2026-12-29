@@ -30,9 +30,15 @@ public sealed class OverlayWindow : Window
     private readonly MapParameterSession parameterSession = new();
     private readonly DispatcherTimer parameterCloseTimer = new();
     private MapParameterWindow? parameterWindow;
+    private readonly PlayerCard playerCard = new();
+    private readonly Viewbox playerView = new() { StretchDirection = StretchDirection.DownOnly };
+    private bool playerMode;
+    private CrosshairWindow? crosshairWindow;
     internal AppUpdates? Updates { get; init; }
     internal int AutoUpdateDays => settings.AutoUpdateDays;
     internal Window UpdateDialogOwner => settingsWindow is { IsVisible: true, WindowState: not WindowState.Minimized } window ? window : this;
+    internal void NotifyGsi(GsiSetup setup) => tray?.ShowBalloonTip(5000, "CS2 GSI", setup.Description,
+        setup.Status == GsiStatus.Updated ? Forms.ToolTipIcon.Info : Forms.ToolTipIcon.Warning);
     private GsiListener? gsi;
     private string gsiError = "";
     private KzModeLog? kzModeLog;
@@ -74,13 +80,14 @@ public sealed class OverlayWindow : Window
         UseLayoutRounding = true;
         card = new RewardCard(OpenSettings, ToggleLock, SelectBroadcastFile);
         Content = card.Element;
+        playerView.Child = playerCard;
         SourceInitialized += (_, _) =>
         {
             hotkeys = new HotkeyManager(new WindowInteropHelper(this).Handle, HandleHotkey);
             CreateTray();
             if (!hotkeys.Apply(settings.Hotkeys, settings.ActiveHotkeyCount, out var error))
             {
-                for (int count = Math.Min(5, settings.ActiveHotkeyCount - 1); count >= 3; count--)
+                for (int count = Math.Min(6, settings.ActiveHotkeyCount - 1); count >= 3; count--)
                     if (hotkeys.Apply(settings.Hotkeys[..count], out _)) break;
                 Dispatcher.BeginInvoke(() => { OpenSettings(); settingsWindow?.SetError(error); });
             }
@@ -103,8 +110,12 @@ public sealed class OverlayWindow : Window
         {
             UpdateGsiStatus();
             UpdateKzMap();
-            if (gsi is not null && (this.settings.MapSource == MapSource.Gsi || IsCurrentKzMap()))
-                UpdateParameters(gsi.Read(""));
+            var live = gsi?.OverlayMap;
+            if (playerMode != (live?.Player is not null)) Tick();
+            else if (playerMode) return;
+            else if (live is not null) UpdateParameters(live);
+            else if (!demo && gsi?.State == GsiListener.ConnectionState.TimedOut && parameterSession.Visible)
+                UpdateParameters(ParameterFallback());
         };
         Closing += (_, e) => { if (!quitting) { e.Cancel = true; Hide(); } };
         Closed += (_, _) =>
@@ -113,6 +124,7 @@ public sealed class OverlayWindow : Window
             gsiStatusTimer.Stop();
             parameterCloseTimer.Stop();
             parameterWindow?.Close();
+            crosshairWindow?.Close();
             hotkeys?.Dispose();
             tray?.Dispose();
             trayMenu?.Dispose();
@@ -125,8 +137,12 @@ public sealed class OverlayWindow : Window
         MouseMove += MoveDrag;
         MouseLeftButtonUp += (_, _) => { if (dragStart is not null) ReleaseMouseCapture(); };
         LostMouseCapture += OnLostDragCapture;
-        MouseRightButtonUp += (_, _) => { if (!settings.Locked) card.OpenMoveMenu(); };
-        KeyDown += (_, e) => { if (e.Key == Key.Escape && !settings.Locked) ToggleLock(); };
+        MouseRightButtonUp += (_, _) =>
+        {
+            if (this.settings.Locked) return;
+            if (playerMode) ToggleLock(); else card.OpenMoveMenu();
+        };
+        KeyDown += (_, e) => { if (e.Key == Key.Escape && !this.settings.Locked) ToggleLock(); };
     }
 
     private void StartDrag(object sender, MouseButtonEventArgs e)
@@ -180,13 +196,38 @@ public sealed class OverlayWindow : Window
             Render(RewardCard.Sample);
             return;
         }
+        var live = gsi?.OverlayMap;
+        if (live?.Player is { } player)
+        {
+            UpdateParameters(live);
+            if (!playerMode)
+            {
+                playerMode = true;
+                generation++;
+                inputUnavailable = false;
+                identity = "";
+                lastDisplay = null;
+                stageOffsetScope = null;
+                stageOffset = 0;
+                settingsWindow?.UpdateInferredStage(live, null, 0);
+                ClearObsFrame();
+            }
+            ShowPlayerCard(player);
+            return;
+        }
+        if (playerMode)
+        {
+            playerMode = false;
+            Content = card.Element;
+            Dispatcher.BeginInvoke(DispatcherPriority.Loaded, PlaceWindow);
+        }
         if (IsCurrentKzMap())
         {
             UpdateParameters(gsi!.Read(""));
             return;
         }
         var broadcast = ReadMap();
-        UpdateParameters(broadcast);
+        UpdateParameters(live ?? ParameterFallback(broadcast));
         var data = rewards.GetLastResult(broadcast.Map);
         bool mapChanged = identity != broadcast.Identity;
         if (mapChanged && data is null && broadcast.CanFetchRewards)
@@ -223,7 +264,7 @@ public sealed class OverlayWindow : Window
         {
             var data = await rewards.GetAsync(broadcast.Map);
             // Re-read after every await: never put the previous map's result on a new map.
-            if (!quitting && !IsCurrentKzMap())
+            if (!quitting && !IsCurrentKzMap() && !playerMode && gsi?.OverlayMap?.Player is null)
             {
                 var latest = ReadMap();
                 if (version == generation && latest.Identity == broadcast.Identity)
@@ -242,8 +283,7 @@ public sealed class OverlayWindow : Window
     {
         if (!demo && gsi is null)
         {
-            gsi = GsiListener.Start(out gsiError);
-            if (gsi is not null) gsi.CombatStatsChanged += OnCombatStatsChanged;
+            if (GsiListener.Start(out gsiError) is { } listener) AttachGsi(listener);
         }
         if (settings.MapSource == MapSource.Broadcast)
         {
@@ -251,6 +291,22 @@ public sealed class OverlayWindow : Window
             stageOffset = 0;
         }
         UpdateGsiStatus();
+    }
+
+    internal void AttachGsi(GsiListener listener)
+    {
+        gsi = listener;
+        listener.CombatStatsChanged += OnCombatStatsChanged;
+        listener.PlayerChanged += () => Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
+        {
+            if (playerMode) Tick();
+        });
+        listener.MapChanged += () => Dispatcher.BeginInvoke(() =>
+        {
+            if (quitting) return;
+            Tick();
+            UpdateKzMap();
+        });
     }
 
     private void UpdateGsiStatus() => settingsWindow?.UpdateGsiStatus(gsi?.State, gsi?.CurrentRoundDamage, gsiError, demo);
@@ -279,7 +335,8 @@ public sealed class OverlayWindow : Window
                 kzModeLog = new KzModeLog(Path.Combine(cfg, "..", "console.log"));
         }
         var currentMode = kzModeLog?.Read(map) ?? KzMode.Auto;
-        if (map.StartsWith("ze_", StringComparison.Ordinal) || (currentMode == KzMode.Auto && !KzMaps.IsKzMap(map)))
+        if (map.StartsWith("ze_", StringComparison.Ordinal) || PlayerStats.Supports(map) ||
+            (currentMode == KzMode.Auto && !KzMaps.IsKzMap(map)))
         {
             settingsWindow?.UpdateKzMap(map, "当前为其他类型地图");
             ClearKzDisplay();
@@ -324,7 +381,7 @@ public sealed class OverlayWindow : Window
     private void OnCombatStatsChanged(bool killsChanged, bool damageChanged) =>
         Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
-            if (settings.UseNativeDamage ? damageChanged : killsChanged) Tick();
+            if (!playerMode && (settings.UseNativeDamage ? damageChanged : killsChanged)) Tick();
         });
 
     private Broadcast ReadMap()
@@ -404,6 +461,30 @@ public sealed class OverlayWindow : Window
         obs.Publish(png.ToArray());
     }
 
+    private void ClearObsFrame()
+    {
+        if (obs is null) return;
+        using var png = new MemoryStream();
+        RenderVisual(new Border { Width = 1, Height = 1 }, png, new Size(1, 1));
+        obs.Publish(png.ToArray());
+    }
+
+    private void ShowPlayerCard(PlayerSnapshot snapshot)
+    {
+        if (settings.PlayerAppearance.Host == PlayerHost.Parameters)
+        {
+            if (Content is not null) Content = null;
+            return;
+        }
+        playerCard.Render(snapshot, settings.PlayerAppearance, !settings.Locked);
+        playerView.MaxHeight = SystemParameters.WorkArea.Height;
+        playerView.MaxWidth = SystemParameters.WorkArea.Width;
+        if (Content == playerView) return;
+        Content = playerView;
+        UpdateLayout();
+        PlaceWindow();
+    }
+
     private void ApplyUpdateIntervals()
     {
         timer.Interval = TimeSpan.FromMilliseconds(settings.PollIntervalMilliseconds);
@@ -432,6 +513,7 @@ public sealed class OverlayWindow : Window
         var parameters = trayMenu.AddAction("显示地图参数", ToggleParameters);
         var parameterMove = trayMenu.AddAction("拖动地图参数窗", ToggleParameterMove);
         trayMenu.AddAction("恢复地图参数窗位置", ResetParameterPosition);
+        var crosshair = trayMenu.AddAction("显示屏幕准心", ToggleCrosshair);
         trayMenu.AddDivider();
         trayMenu.AddAction("设置…", OpenSettings);
         trayMenu.AddAction(BroadcastFiles.SelectLabel, SelectBroadcastFile);
@@ -441,8 +523,12 @@ public sealed class OverlayWindow : Window
         trayMenu.Opening += (_, _) =>
         {
             visibility.Text = IsVisible ? "隐藏悬浮窗" : "显示悬浮窗";
-            parameters.Text = parameterSession.Visible ? "关闭地图参数" : "显示地图参数";
-            parameterMove.Text = parameterWindow?.MoveEnabled == true ? "锁定地图参数窗" : "拖动地图参数窗";
+            bool playerPanel = playerMode && settings.PlayerAppearance.Host == PlayerHost.Parameters;
+            string title = playerPanel ? "玩家数据" : "地图参数";
+            parameters.Text = (parameterSession.Visible ? "关闭" : "显示") + title;
+            parameters.Enabled = parameterMove.Enabled = !playerMode || playerPanel;
+            crosshair.Text = crosshairWindow is null ? "显示屏幕准心" : "隐藏屏幕准心";
+            parameterMove.Text = (parameterWindow?.MoveEnabled == true ? "锁定" : "拖动") + title + "窗";
             lockState.Text = settings.Locked ? "拖动悬浮窗" : "锁定悬浮窗";
         };
         tray.ContextMenuStrip = trayMenu;
@@ -451,20 +537,40 @@ public sealed class OverlayWindow : Window
 
     private void HandleHotkey(int id)
     {
-        if (id is >= 1 and <= 7 && settingsWindow?.CaptureRegisteredShortcut(settings.Hotkeys[id - 1]) == true) return;
+        if (id < 1 || id > settings.ActiveHotkeyCount || settingsWindow?.CaptureRegisteredShortcut(settings.Hotkeys[id - 1]) == true) return;
         if (id == 1) ToggleVisibility();
         else if (id == 2) ToggleLock();
         else if (id == 3) OpenSettings();
         else if (id == 4) ToggleParameters();
         else if (id == 5) ToggleParameterMove();
-        else if (id == 6) AdjustStageOffset(1);
-        else if (id == 7) AdjustStageOffset(-1);
+        else if (id == 6) ToggleCrosshair();
+        else if (id == 7) AdjustStageOffset(1);
+        else if (id == 8) AdjustStageOffset(-1);
+    }
+
+    private void ToggleCrosshair()
+    {
+        if (crosshairWindow is not null)
+        {
+            crosshairWindow.Close();
+            return;
+        }
+        crosshairWindow = new CrosshairWindow(settings.Crosshair);
+        crosshairWindow.Closed += (_, _) => crosshairWindow = null;
+        crosshairWindow.Show();
+    }
+
+    private Broadcast ParameterFallback(Broadcast? current = null)
+    {
+        if (demo) return new Broadcast(RewardCard.Sample.Map, "", null, "", "");
+        if (settings.MapSource == MapSource.Broadcast && current is not null) return current;
+        return settings.BroadcastPath.Length > 0 ? BroadcastReader.Read(settings.BroadcastPath) :
+            BroadcastReader.Invalid("等待 GSI 推送地图");
     }
 
     private void ToggleParameters()
     {
-        var game = demo ? new Broadcast(RewardCard.Sample.Map, "", null, "", "") :
-            IsCurrentKzMap() ? gsi!.Read("") : ReadMap();
+        var game = gsi?.OverlayMap ?? ParameterFallback();
         UpdateParameters(game, toggle: true);
     }
 
@@ -473,7 +579,7 @@ public sealed class OverlayWindow : Window
     private void ToggleParameterMove()
     {
         if (!parameterSession.Visible) ToggleParameters();
-        if (parameterWindow is null) return;
+        if (!parameterSession.Visible || parameterWindow is null) return;
         parameterWindow.SetMoveMode(parameterWindow.MoveEnabled ? null : ParameterMoveShortcut);
         ResetParameterTimer();
     }
@@ -494,7 +600,9 @@ public sealed class OverlayWindow : Window
             Dispatcher.BeginInvoke(DispatcherPriority.Loaded, () => { if (!quitting && hotkeys is not null) Tick(); });
             return;
         }
-        bool restartTimer = parameterSession.Update(game, settings.AutoShowMapParameters && hotkeys.RegisteredCount >= 4, toggle);
+        bool wasVisible = parameterSession.Visible;
+        bool restartTimer = parameterSession.Update(game, settings.AutoShowMapParameters && hotkeys.RegisteredCount >= 4,
+            toggle, settings.PlayerAppearance.Host);
         if (parameterSession.Visible)
         {
             if (parameterWindow is null)
@@ -509,10 +617,11 @@ public sealed class OverlayWindow : Window
             }
             parameterWindow.SetPosition(settings.MapParametersPosition);
             if (parameterWindow.MoveEnabled) parameterWindow.SetMoveMode(ParameterMoveShortcut);
-            parameterWindow.Display(game, hotkeys.RegisteredCount >= 4 ? settings.MapParametersHotkey : "", demo, settings.MapParametersAppearance);
+            if (game.Player is { } player) parameterWindow.DisplayPlayer(game.Map, player, settings.PlayerAppearance);
+            else parameterWindow.Display(game, hotkeys.RegisteredCount >= 4 ? settings.MapParametersHotkey : "", demo, settings.MapParametersAppearance);
             if (restartTimer) ResetParameterTimer();
         }
-        else if (toggle) DismissParameters();
+        else if (wasVisible) DismissParameters();
     }
 
     private void ResetParameterTimer()
@@ -541,6 +650,7 @@ public sealed class OverlayWindow : Window
     private void ApplyAppearance()
     {
         card.ApplyAppearance(settings);
+        if (playerMode && gsi?.OverlayMap?.Player is { } player) ShowPlayerCard(player);
         Cursor = settings.Locked ? null : Cursors.SizeAll;
         var handle = new WindowInteropHelper(this).Handle;
         if (handle != IntPtr.Zero) Native.SetClickThrough(handle, settings.Locked);
@@ -610,6 +720,7 @@ public sealed class OverlayWindow : Window
         bool timeoutChanged = settings.AutoCloseMapParameters != next.AutoCloseMapParameters ||
             settings.MapParametersCloseSeconds != next.MapParametersCloseSeconds;
         settings = next;
+        crosshairWindow?.Update(settings.Crosshair);
         parameterWindow?.SetPosition(settings.MapParametersPosition);
         if (timeoutChanged) ResetParameterTimer();
         identity = ""; generation++;
@@ -667,7 +778,7 @@ public sealed class OverlayWindow : Window
         var moving = MapParameterWindow.CreateCard(map, MapParameterRepository.Local(map, "演示"), settings.MapParametersHotkey,
             settings.MapParametersAppearance, settings.MoveMapParametersHotkey);
         SaveVisual(moving, Path.Combine(output, "map-parameters-move.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
-        var template = MapParameterWindow.CreateCard("", MapParameterRepository.Local("", "未匹配"), settings.MapParametersHotkey, settings.MapParametersAppearance);
+        var template = MapParameterWindow.CreateCard("ze_example", MapParameterRepository.Local("ze_example", "未匹配"), settings.MapParametersHotkey, settings.MapParametersAppearance);
         SaveVisual(template, Path.Combine(output, "map-template.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
         Render(DisplayInfo.Resolve(BroadcastReader.Parse("地图: fys_lobby_liyue"), null));
         SaveVisual(card.Element, Path.Combine(output, "unavailable-preview.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
@@ -685,6 +796,15 @@ public sealed class OverlayWindow : Window
         SaveVisual(layout, Path.Combine(output, "settings-parameters.png"), settingsSize);
         settingsPreview.PreviewParameterFields();
         SaveVisual(layout, Path.Combine(output, "settings-parameter-fields.png"), settingsSize);
+        settingsPreview.PreviewPlayer(false);
+        SaveVisual(layout, Path.Combine(output, "settings-player.png"), settingsSize);
+        settingsPreview.PreviewPlayer(true);
+        SaveVisual(layout, Path.Combine(output, "settings-player-fields.png"), settingsSize);
+        var setup = new GsiSetupDialog(new GsiSetup(GsiStatus.Missing, @"C:\Steam\steamapps\common\Counter-Strike Global Offensive\game\csgo\cfg"), null);
+        SaveVisual((FrameworkElement)setup.Content, Path.Combine(output, "gsi-first-install.png"), new Size(514, double.PositiveInfinity));
+        var sample = new PlayerCard { MinWidth = 1, MinHeight = 1 };
+        sample.Render(PlayerSnapshot.Sample, settings.PlayerAppearance);
+        SaveVisual(sample, Path.Combine(output, "player.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
         rewards.Dispose();
     }
 
@@ -729,7 +849,20 @@ public sealed class OverlayWindow : Window
         bool rewardDragBoundsMatch = rewardBounds == WindowBounds();
         if (originalDisplay is not null) Render(originalDisplay);
         bool missingFileAction = !inputUnavailable || card.FileActionVisible;
+        bool crosshairHidden = crosshairWindow is null;
+        var screen = Forms.Screen.FromPoint(Forms.Cursor.Position).Bounds;
+        HandleHotkey(6);
+        await System.Threading.Tasks.Task.Delay(120);
+        var sight = crosshairWindow!;
+        var center = sight.PointToScreen(new Point(sight.ActualWidth / 2, sight.ActualHeight / 2));
+        bool centered = Math.Abs(center.X - screen.Left - screen.Width / 2) <= 0.5 &&
+            Math.Abs(center.Y - screen.Top - screen.Height / 2) <= 0.5;
+        var sightStyles = Native.GetWindowLong(new WindowInteropHelper(sight).Handle, -20);
+        bool clickThrough = sight.IsVisible && !sight.IsActive && (sightStyles & 0x08000028) == 0x08000028;
         ToggleVisibility(); bool hidden = !IsVisible;
+        bool independent = sight.IsVisible;
+        HandleHotkey(6);
+        independent &= !IsVisible && !sight.IsVisible && crosshairWindow is null;
         ToggleVisibility(); bool shown = IsVisible;
         var startLeft = Left; var startTop = Top;
         var startPosition = PointToScreen(new Point());
@@ -767,6 +900,8 @@ public sealed class OverlayWindow : Window
         OpenSettings();
         bool displayReorders = settingsWindow!.SmokeTestDisplayReorder();
         var report = new { HotkeysRegistered = hotkeys?.RegisteredCount, ParametersAutoOpened = autoOpened,
+            CrosshairInitiallyHidden = crosshairHidden, CrosshairCentered = centered,
+            CrosshairTopmostClickThrough = clickThrough, CrosshairIndependentToggle = independent,
             ParametersShownClickThrough = parametersShown, ParameterMoveAndLock = parameterDrag, ParametersClosed = parametersClosed,
             LockedClickThrough = locked, UnlockedMouse = unlocked, RewardDragBoundsMatch = rewardDragBoundsMatch, UnavailableDragBoundsMatch = unavailableDragBoundsMatch, HideWorks = hidden, ShowWorks = shown, PositionPersists = moved, DisplayReorders = displayReorders, MissingFileActionAvailable = missingFileAction, CustomSettingsAccepted = applyError is null, UpdateIntervalsApplied = intervalsApplied, CustomFontAppliedToTextAndNumbers = fontApplied, TypographyOverridesApplied = typographyApplied, InformationHiddenIndependently = fieldsHidden, UnavailableMessageRetained = unavailableRetained, Display = lastDisplay };
         File.WriteAllText(output, System.Text.Json.JsonSerializer.Serialize(report, new System.Text.Json.JsonSerializerOptions { WriteIndented = true, Encoder = System.Text.Encodings.Web.JavaScriptEncoder.UnsafeRelaxedJsonEscaping }));

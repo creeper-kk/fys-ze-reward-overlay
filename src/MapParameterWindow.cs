@@ -21,6 +21,9 @@ internal sealed class MapParameterWindow : Window
     private CancellationTokenSource? pending;
     private string? currentMap;
     private MapParameterResult? currentResult;
+    private readonly PlayerCard playerCard = new();
+    private PlayerSnapshot? player;
+    private PlayerAppearance playerAppearance = new();
     private string hotkey = "";
     private ParameterAppearance appearance = new();
     private ParameterPosition? position;
@@ -90,7 +93,8 @@ internal sealed class MapParameterWindow : Window
         moveShortcut = shortcut;
         Cursor = MoveEnabled ? Cursors.SizeAll : null;
         Native.SetClickThrough(new WindowInteropHelper(this).Handle, !MoveEnabled);
-        if (currentResult is not null && currentMap is not null) Render(currentResult, hotkey);
+        if (player is not null) playerCard.Render(player, playerAppearance, MoveEnabled);
+        else if (currentResult is not null && currentMap is not null) Render(currentResult, hotkey);
     }
 
     internal void SetPosition(ParameterPosition? next)
@@ -129,6 +133,8 @@ internal sealed class MapParameterWindow : Window
         CancelRequest();
         SetMoveMode(null);
         currentMap = null;
+        currentResult = null;
+        player = null;
         Fade(false);
     }
 
@@ -153,8 +159,25 @@ internal sealed class MapParameterWindow : Window
         view.BeginAnimation(OpacityProperty, fade);
     }
 
+    internal void DisplayPlayer(string map, PlayerSnapshot snapshot, PlayerAppearance style)
+    {
+        CancelRequest();
+        bool opening = currentMap is null;
+        currentMap = map;
+        currentResult = null;
+        player = snapshot;
+        playerAppearance = style;
+        Title = "CS2 玩家数据";
+        playerCard.Render(snapshot, style, MoveEnabled);
+        if (view.Child != playerCard) view.Child = playerCard;
+        if (opening) { Fade(true); Place(); }
+    }
+
     internal async void Display(Broadcast game, string shortcut, bool demo, ParameterAppearance style)
     {
+        if (!game.IsZe) { Dismiss(); return; }
+        Title = "ZE 地图参数";
+        player = null;
         bool styleChanged = appearance != style;
         appearance = style;
         if (currentMap == game.Map)

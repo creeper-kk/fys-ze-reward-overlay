@@ -99,10 +99,16 @@ internal sealed class MapParameterRepository : IDisposable
             ? new(local, reason + " · 内置配置")
             : new(MapParameters.Template, reason + " · 模板配置", true);
 
-    internal async Task<MapParameterResult> GetAsync(string map, CancellationToken token)
+    internal Task<MapParameterResult> GetAsync(string map, CancellationToken token)
     {
-        bool template = !Regex.IsMatch(map, @"\Aze_[a-z0-9_-]{1,120}\z");
-        if (template) map = "_template";
+        if (!Regex.IsMatch(map, @"\Aze_[a-z0-9_-]{1,120}\z"))
+            throw new ArgumentException("地图参数仅适用于 ZE 地图。", nameof(map));
+        return FetchAsync(map, token);
+    }
+
+    private async Task<MapParameterResult> FetchAsync(string map, CancellationToken token)
+    {
+        bool template = map == "_template";
         if (cache.TryGetValue(map, out var saved) && saved.Until > DateTimeOffset.UtcNow) return saved.Result;
         MapParameterResult result;
         int lifetime = 30;
@@ -110,7 +116,7 @@ internal sealed class MapParameterRepository : IDisposable
         {
             using var response = await http.GetAsync(BaseUrl + map + ".cfg", token);
             if (!template && response.StatusCode == HttpStatusCode.NotFound)
-                result = await GetAsync("_template", token);
+                result = await FetchAsync("_template", token);
             else
             {
                 response.EnsureSuccessStatusCode();
@@ -140,12 +146,18 @@ internal sealed class MapParameterSession
 
     internal void Dismiss() => Visible = false;
 
-    internal bool Update(Broadcast current, bool autoShow, bool toggle = false)
+    internal bool Update(Broadcast current, bool autoShow, bool toggle = false, PlayerHost host = PlayerHost.Parameters)
     {
+        if (!current.IsZe && (current.Player is null || !PlayerStats.Supports(current.Map) || host != PlayerHost.Parameters))
+        {
+            scope = default;
+            Visible = false;
+            return false;
+        }
         var next = (current.Map, current.ServerNumber);
         bool changed = scope != next;
         if (toggle) Visible = !Visible;
-        else if (changed && autoShow && current.IsZe) Visible = true;
+        else if (changed && autoShow) Visible = true;
         scope = next;
         return Visible && (toggle || changed);
     }

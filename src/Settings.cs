@@ -47,11 +47,14 @@ public sealed class Settings
     public string SettingsHotkey { get; set; } = "Ctrl+Shift+F10";
     public string MapParametersHotkey { get; set; } = "Alt+O";
     public string MoveMapParametersHotkey { get; set; } = "Alt+N";
+    public string CrosshairHotkey { get; set; } = "Ctrl+Alt+K";
+    public CrosshairAppearance Crosshair { get; set; } = new();
     public ParameterPosition? MapParametersPosition { get; set; }
     public bool AutoShowMapParameters { get; set; }
     public bool AutoCloseMapParameters { get; set; }
     public int MapParametersCloseSeconds { get; set; } = 10;
     public ParameterAppearance MapParametersAppearance { get; set; } = new();
+    public PlayerAppearance PlayerAppearance { get; set; } = new();
     public string StageUpHotkey { get; set; } = "Shift+=";
     public string StageDownHotkey { get; set; } = "Shift+-";
     public double BackgroundOpacity { get; set; } = DefaultBackgroundOpacity;
@@ -142,6 +145,8 @@ public sealed class Settings
         }
         if (!root.TryGetProperty(nameof(MoveMapParametersHotkey), out _) && settings.Hotkeys.Count(key => Same(key, "Alt+N")) > 1)
             settings.MoveMapParametersHotkey = FreeKey("Alt+Shift+N", "Ctrl+Alt+N");
+        if (!root.TryGetProperty(nameof(CrosshairHotkey), out _) && settings.Hotkeys.Count(key => Same(key, settings.CrosshairHotkey)) > 1)
+            settings.CrosshairHotkey = FreeKey("Ctrl+Alt+Shift+K");
         return settings;
     }
 
@@ -149,6 +154,8 @@ public sealed class Settings
     {
         MapParametersCloseSeconds = Math.Clamp(MapParametersCloseSeconds, 5, 60);
         MapParametersAppearance = (MapParametersAppearance ?? new()).Validated();
+        PlayerAppearance = (PlayerAppearance ?? new()).Validated();
+        Crosshair = (Crosshair ?? new()).Validated();
         BackgroundOpacity = double.IsFinite(BackgroundOpacity) ? Math.Clamp(BackgroundOpacity, 0, 0.95) : DefaultBackgroundOpacity;
         Scale = double.IsFinite(Scale) ? Math.Clamp(Scale, MinScale, MaxScale) : DefaultScale;
         RowSpacing = Math.Clamp(RowSpacing, 0, MaxRowSpacing);
@@ -190,14 +197,15 @@ public sealed class Settings
     {
         var copy = (Settings)MemberwiseClone();
         copy.MapParametersAppearance = MapParametersAppearance with { Styles = new(MapParametersAppearance.Styles) };
+        copy.PlayerAppearance = PlayerAppearance with { Styles = new(PlayerAppearance.Styles), HiddenFields = new(PlayerAppearance.HiddenFields) };
         copy.FieldTextStyles = new(FieldTextStyles);
         copy.KzTextColors = new(KzTextColors);
         copy.DisplayOrder = (OverlayField[])DisplayOrder.Clone();
         return copy;
     }
     [JsonIgnore]
-    public string[] Hotkeys => new[] { ToggleHotkey, MoveHotkey, SettingsHotkey, MapParametersHotkey, MoveMapParametersHotkey, StageUpHotkey, StageDownHotkey };
-    internal int ActiveHotkeyCount => MapSource == MapSource.Gsi ? 7 : 5;
+    public string[] Hotkeys => new[] { ToggleHotkey, MoveHotkey, SettingsHotkey, MapParametersHotkey, MoveMapParametersHotkey, CrosshairHotkey, StageUpHotkey, StageDownHotkey };
+    internal int ActiveHotkeyCount => MapSource == MapSource.Gsi ? 8 : 6;
     public bool Hides(OverlayField field) => (HiddenFields & field) != 0;
     public OverlayTextStyle TextStyleFor(OverlayField field) => FieldTextStyles.TryGetValue(field, out var style)
         ? style.WithFallback(GlobalTextStyle) : GlobalTextStyle;

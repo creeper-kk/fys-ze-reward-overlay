@@ -17,14 +17,13 @@ internal static class SteamCs2
 
     internal static string? FindConfigDirectory()
     {
-        var runningDirectory = FindRunningConfigDirectory();
-        if (runningDirectory is not null) return runningDirectory;
-
+        // A local dedicated server can also be running as cs2.exe. Prefer the installed Steam client game.
         using var machine = RegistryKey.OpenBaseKey(RegistryHive.LocalMachine, RegistryView.Registry32);
         var userPath = ReadSteamPath(Registry.CurrentUser, "SteamPath");
         var machinePath = ReadSteamPath(machine, "InstallPath");
         var defaultPath = Path.Combine(Environment.GetFolderPath(Environment.SpecialFolder.ProgramFilesX86), "Steam");
-        return FindConfigDirectory(new[] { userPath, machinePath, defaultPath }.OfType<string>());
+        return FindConfigDirectory(new[] { userPath, machinePath, defaultPath }.OfType<string>()) ??
+            FindRunningConfigDirectory();
     }
 
     internal static string? FindConfigDirectory(IEnumerable<string> steamRoots)

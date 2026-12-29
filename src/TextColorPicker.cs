@@ -32,7 +32,7 @@ internal sealed class TextColorPicker : Window
     internal TextColorPicker(Color initial, Action<string> previewColor, Style buttonStyle)
     {
         this.previewColor = previewColor;
-        Title = "选择文字颜色";
+        Title = "选择颜色";
         Width = 320;
         Height = 326;
         SizeToContent = SizeToContent.Height;

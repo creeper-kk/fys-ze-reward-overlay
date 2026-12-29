@@ -15,6 +15,7 @@ namespace FysZeRewardOverlay;
 public record Broadcast(string Map, string Title, int? Stage, string StageText, string Error, bool FileUnavailable = false)
 {
     internal int? ServerNumber { get; init; }
+    internal PlayerSnapshot? Player { get; init; }
     internal bool IsGsiStageFallback { get; init; }
     public int? CtScore { get; init; }
     public int? Kills { get; init; }

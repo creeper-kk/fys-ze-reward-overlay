@@ -7,8 +7,12 @@ using System.Windows.Threading;
 
 namespace FysZeRewardOverlay;
 
-internal sealed record UpdateState(DateTimeOffset? LastCheckUtc = null, string? LastShownVersion = null, string? DeclinedTag = null)
+internal sealed record UpdateState(DateTimeOffset? LastCheckUtc = null, string? LastShownVersion = null,
+    string? DeclinedTag = null, string? GsiVersion = null)
 {
+    internal bool NeedsGsiCheck(string version) => GsiVersion is null ||
+        !ReleaseCheck.TryCompare(version, GsiVersion, out int comparison) || comparison > 0;
+
     internal bool IsDue(int intervalDays, DateTimeOffset now) => intervalDays > 0 &&
         (LastCheckUtc is not { } last || last > now || now - last >= TimeSpan.FromDays(intervalDays));
 }
@@ -17,6 +21,7 @@ internal sealed class AppUpdates : IDisposable
 {
     private readonly PortableUpdates? packages;
     private readonly string statePath;
+    private readonly bool firstInstall;
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMinutes(1) };
     private UpdateState state;
     private OverlayWindow? owner;
@@ -30,6 +35,7 @@ internal sealed class AppUpdates : IDisposable
     {
         this.packages = packages;
         statePath = Path.Combine(profile, "update-state.json");
+        firstInstall = !File.Exists(statePath) && !File.Exists(Path.Combine(profile, "settings.json"));
         try { state = JsonSerializer.Deserialize<UpdateState>(File.ReadAllText(statePath)) ?? new(); }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException) { state = new(); }
         timer.Tick += async (_, _) => await CheckIfDueAsync();
@@ -45,12 +51,39 @@ internal sealed class AppUpdates : IDisposable
         {
             try { packages?.ConfirmRunning(ReleaseCheck.LocalVersion); }
             catch (Exception ex) when (IsUpdateError(ex)) { }
+            var setup = await PrepareGsiAsync(SteamCs2.FindConfigDirectory,
+                result => new GsiSetupDialog(result, window.UpdateDialogOwner).ShowDialog() == true);
+            if (disposed) return;
+            if (setup is { Status: GsiStatus.Updated or GsiStatus.Failed or GsiStatus.Custom })
+                window.NotifyGsi(setup);
             await ShowInstalledNotesAsync();
         }
         finally { busy = false; }
         if (disposed) return;
         timer.Start();
         await CheckIfDueAsync();
+    }
+
+    internal async Task<GsiSetup?> PrepareGsiAsync(Func<string?> locate, Func<GsiSetup, bool> confirm)
+    {
+        var version = ReleaseCheck.LocalVersion;
+        if (!state.NeedsGsiCheck(version)) return null;
+        var setup = await Task.Run(() => GsiSetup.Check(locate, updateExisting: !firstInstall));
+        if (disposed) return null;
+        if (firstInstall)
+        {
+            if (!confirm(setup) || !setup.CanConfigure)
+            {
+                Store(state with { GsiVersion = version });
+                return null;
+            }
+            var approved = setup;
+            setup = await Task.Run(() => GsiSetup.Check(() => approved.DirectoryPath,
+                updateExisting: approved.Status == GsiStatus.Legacy, create: approved.Status == GsiStatus.Missing));
+        }
+        if (setup.Status is not (GsiStatus.Failed or GsiStatus.GameMissing))
+            Store(state with { GsiVersion = version });
+        return setup;
     }
 
     private async Task ShowInstalledNotesAsync()
