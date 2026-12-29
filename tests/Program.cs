@@ -339,12 +339,11 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
     Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
         "the final KZ release supersedes the preview build");
-    Check(ReleaseCheck.LocalVersion == "1.4.2.1" &&
-        ReleaseCheck.TryCompare("v1.4.2.1", "1.4.2.0", out int crosshairOrder) && crosshairOrder > 0 &&
-        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.2.1" } bundledCrosshair &&
-        bundledCrosshair.Notes.Contains("位置校准") && bundledCrosshair.Notes.Contains("恢复居中") &&
-        bundledCrosshair.Notes.Contains("圆角") && ReleaseCheck.GetBundledRelease("1.4.2.0") is null,
-        "the crosshair calibration build ships its own offline notes");
+    Check(ReleaseCheck.LocalVersion == "1.4.2.2" &&
+        ReleaseCheck.TryCompare("v1.4.2.2", "1.4.2.1", out int updateOrder) && updateOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.2.2" } bundledUpdate &&
+        bundledUpdate.Notes.Contains("更新包缺少文件或格式无效") && ReleaseCheck.GetBundledRelease("1.4.2.1") is null,
+        "the packaging fix supersedes the affected release and ships its own offline notes");
     releaseHandler.Status = HttpStatusCode.OK;
     releaseHandler.Body = """{"tag_name":"latest"}""";
     bool invalidRelease = false;
@@ -394,6 +393,17 @@ try
     Check(forwarded.GetInstalledRelease(installed)?.Notes == package.Notes &&
         updater.GetNextLaunch("1.0", false)?.FileName == launch.FileName && forwarded.GetNextLaunch(installed, true) is null,
         "the installed version is confirmed, caches its notes, and remains active after disabling automatic updates");
+
+    if (args is ["--package", var path])
+    {
+        var bytes = File.ReadAllBytes(path);
+        using var client = new HttpClient(new FakeHandler { Binary = bytes });
+        var profile = Path.Combine(temporary, "release-profile");
+        var validator = PortableUpdates.ForProcess(profile, origin, [])!;
+        var asset = new ReleaseAsset(new Uri(repository), bytes.Length, "sha256:" + Convert.ToHexString(SHA256.HashData(bytes)));
+        await validator.StageAsync(package with { Package = asset }, true, client);
+        Check(validator.GetNextLaunch("1.0", false) is not null, "the published ZIP can be staged by the Windows updater");
+    }
 
     var input = Path.Combine(temporary, "broadcast.txt");
     File.WriteAllText(input, "地图: ze_lego\n关卡: 1", new UTF8Encoding(false));
