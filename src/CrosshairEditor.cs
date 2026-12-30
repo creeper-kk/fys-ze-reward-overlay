@@ -6,13 +6,20 @@ namespace FysZeRewardOverlay;
 
 public sealed partial class SettingsWindow
 {
+    private static readonly string[] LocalShapes = ["十字", "圆点", "空心圆"];
+    private static readonly string[] GameShapes = ["十字", "点", "空心圆", "空心方框", "四段圆弧"];
+    private Cs2Settings? gameSettings;
+    private readonly TextBox shareCode = new();
+    private readonly TextBlock codeStatus = OverlayWindow.Text("", 12, "#B9BCC4");
+    private bool exportedCode;
+    internal System.Action<string> CopyCrosshairCode { get; set; } = Clipboard.SetText;
     private int crosshairPageIndex;
     private readonly DockPanel crosshairPane = new() { Visibility = Visibility.Collapsed };
     private readonly CrosshairView crosshairPreview = new();
     private readonly CrosshairView crosshairDetail = new() { Zoom = 3 };
     private readonly TextBlock crosshairHint = OverlayWindow.Text("", 12, "#B9BCC4");
-    private readonly ComboBox sightType = Choice("十字", "圆点", "空心圆");
-    private readonly ComboBox crosshairOutline = Choice("完整轮廓", "无轮廓");
+    private readonly ComboBox sightType = Choice(LocalShapes);
+    private readonly ComboBox crosshairOutline = Choice("完整轮廓", "无轮廓", "半轮廓");
     private readonly ComboBox centerDot = Choice("是", "否");
     private readonly ComboBox tShape = Choice("是", "否");
     private readonly TextBox crosshairColor = new();
@@ -46,6 +53,7 @@ public sealed partial class SettingsWindow
         crosshairHint.TextWrapping = TextWrapping.Wrap;
         crosshairHint.Margin = new Thickness(0, 0, 0, 14);
         panel.Children.Add(crosshairHint);
+        AddCodeControls(panel);
         Row("准心样式", sightType);
         ColorRow("主体颜色", crosshairColor, crosshairOpacity, CrosshairAppearance.DefaultColor);
         Row("轮廓", crosshairOutline);
@@ -65,9 +73,15 @@ public sealed partial class SettingsWindow
         void EnableRows()
         {
             bool cross = sightType.SelectedIndex == 0;
-            Enable(outlineRow, crosshairOutline.SelectedIndex == 0);
-            Enable(thickness, sightType.SelectedIndex != 1);
-            foreach (var row in new[] { dot, gap, tee }) Enable(row, cross);
+            bool game = gameSettings != null;
+            Enable(outlineRow, crosshairOutline.SelectedIndex != 1);
+            Enable(thickness, game || sightType.SelectedIndex != 1);
+            bool hasGap = cross || game && sightType.SelectedIndex != 1;
+            Enable(dot, hasGap);
+            Enable(gap, hasGap);
+            Enable(tee, cross);
+            length.Visibility = game && !cross ? Visibility.Collapsed : Visibility.Visible;
+            ((TextBlock)((Grid)thickness.Child).Children[0]).Text = game && sightType.SelectedIndex == 1 ? "直径" : "粗细";
             ((TextBlock)((Grid)length.Child).Children[0]).Text = sightType.SelectedIndex switch
             {
                 1 => "直径", 2 => "内半径", _ => "长度"
@@ -104,7 +118,8 @@ public sealed partial class SettingsWindow
             var box = new TextBox { Width = unit == "%" ? 42 : 50, TextAlignment = TextAlignment.Center, Margin = new Thickness(10, 0, 0, 0) };
             StyleTextBox(box);
             box.Padding = new Thickness(3, 6, 3, 6);
-            box.ToolTip = $"{slider.Minimum} 至 {slider.Maximum} " + (unit ?? "px");
+            box.ToolTip = "";
+            box.ToolTipOpening += (_, _) => box.ToolTip = $"{slider.Minimum} 至 {slider.Maximum} " + (unit ?? "px");
             AutomationProperties.SetName(box, name + "数值");
             AutomationProperties.SetName(slider, name);
             var line = new DockPanel();
@@ -234,17 +249,114 @@ public sealed partial class SettingsWindow
         {
             if (loadingSettings) return;
             saved.Text = "";
+            if (exportedCode) shareCode.Clear();
+            codeStatus.Text = "";
             UpdateCrosshairPreview();
+        }
+    }
+
+    private int ScreenHeight => System.Windows.Forms.Screen.FromHandle(
+        new System.Windows.Interop.WindowInteropHelper(this).Handle).Bounds.Height;
+
+    private void AddCodeControls(StackPanel panel)
+    {
+        var header = new DockPanel { Margin = new Thickness(0, 0, 0, 7) };
+        var export = Button("导出并复制", ExportCode, false);
+        export.Margin = new Thickness(0);
+        DockPanel.SetDock(export, Dock.Right);
+        header.Children.Add(export);
+        var import = Button("导入", ImportCode, true);
+        DockPanel.SetDock(import, Dock.Right);
+        header.Children.Add(import);
+        var label = OverlayWindow.Text("CS2 准心代码", 13, "#E6E6EB", true);
+        label.VerticalAlignment = VerticalAlignment.Center;
+        header.Children.Add(label);
+        panel.Children.Add(header);
+        AutomationProperties.SetLabeledBy(shareCode, label);
+        StyleTextBox(shareCode);
+        shareCode.FontFamily = new System.Windows.Media.FontFamily("Consolas");
+        shareCode.TextWrapping = TextWrapping.Wrap;
+        shareCode.MaxLength = 256;
+        shareCode.ToolTip = "粘贴 CS 或 CSGO- 开头的准心代码，按回车导入";
+        shareCode.TextChanged += (_, _) => { exportedCode = false; codeStatus.Text = ""; };
+        shareCode.KeyDown += (_, e) =>
+        {
+            if (e.Key == System.Windows.Input.Key.Enter) { ImportCode(); e.Handled = true; }
+        };
+        panel.Children.Add(shareCode);
+        codeStatus.TextWrapping = TextWrapping.Wrap;
+        codeStatus.Margin = new Thickness(0, 5, 0, 0);
+        panel.Children.Add(codeStatus);
+
+        void Status(string text, bool error = false)
+        {
+            codeStatus.Foreground = OverlayWindow.Brush(error ? "#FF928C" : "#B9DCCB");
+            codeStatus.Text = text;
+        }
+
+        void ImportCode()
+        {
+            var style = CrosshairCode.Import(shareCode.Text, ScreenHeight);
+            if (style == null)
+            {
+                Status("代码无效或版本不支持，请粘贴完整的 CS 或 CSGO- 准心代码。", true);
+                shareCode.Focus();
+                shareCode.SelectAll();
+                return;
+            }
+            string code = shareCode.Text.Trim();
+            LoadCrosshair(style with { OffsetX = (int)offsetX.Value, OffsetY = (int)offsetY.Value });
+            shareCode.Text = code;
+            Status(code.Length == 46 ? "已导入静态准心，保留本机位置校准。" : "已换算旧版准心，保留本机位置校准。");
+        }
+
+        void ExportCode()
+        {
+            var style = ReadCrosshair();
+            if (!OverlayTextStyle.IsValidColor(style.Color) || !OverlayTextStyle.IsValidColor(style.OutlineColor))
+            {
+                Status("请先将主体和轮廓颜色设为有效的 #RRGGBB。", true);
+                return;
+            }
+            shareCode.Text = CrosshairCode.Export(style, ScreenHeight);
+            exportedCode = true;
+            shareCode.Focus();
+            shareCode.SelectAll();
+            try
+            {
+                CopyCrosshairCode(shareCode.Text);
+                Status("已复制。动态扩散和后坐力跟随均为 0。");
+            }
+            catch (System.Runtime.InteropServices.ExternalException)
+            {
+                Status("已生成代码，剪贴板暂时不可用，请按 Ctrl+C 复制。", true);
+            }
         }
     }
 
     private void LoadCrosshair(CrosshairAppearance style)
     {
-        sightType.SelectedIndex = style.Shape switch { CrosshairShape.Dot => 1, CrosshairShape.Ring => 2, _ => 0 };
-        centerDot.SelectedIndex = style.Shape == CrosshairShape.CrossDot ? 0 : 1;
+        bool wasLoading = loadingSettings;
+        loadingSettings = true;
+        shareCode.Clear();
+        codeStatus.Text = "";
+        gameSettings = style.Cs2;
+        bool game = gameSettings != null;
+        sightType.ItemsSource = game ? GameShapes : LocalShapes;
+        crosshairSize.Minimum = crosshairThickness.Minimum = game ? 0 : 1;
+        crosshairSize.Maximum = game ? System.Math.Max(64, style.Size) : 30;
+        crosshairThickness.Maximum = game ? 32 : 8;
+        crosshairGap.Minimum = game ? System.Math.Min(-10, style.Gap) : 0;
+        crosshairGap.Maximum = game ? System.Math.Max(128, style.Gap) : 20;
+        sightType.SelectedIndex = style.Shape switch
+        {
+            CrosshairShape.Dot => 1, CrosshairShape.Ring => 2,
+            CrosshairShape.Square => 3, CrosshairShape.Quad => 4, _ => 0
+        };
+        centerDot.SelectedIndex = style.Shape == CrosshairShape.CrossDot || gameSettings?.Dot == true ? 0 : 1;
         tShape.SelectedIndex = style.TShape ? 0 : 1;
         crosshairColor.Text = style.Color;
-        crosshairOutline.SelectedIndex = style.Outline ? 0 : 1;
+        crosshairOutline.SelectedIndex = !style.Outline ? 1 : style.HalfOutline ? 2 : 0;
         outlineColor.Text = style.OutlineColor;
         outlineOpacity.Value = style.OutlineOpacity;
         crosshairSize.Value = style.Size;
@@ -253,6 +365,12 @@ public sealed partial class SettingsWindow
         crosshairOpacity.Value = style.Opacity;
         offsetX.Value = style.OffsetX;
         offsetY.Value = style.OffsetY;
+        loadingSettings = wasLoading;
+        if (!loadingSettings)
+        {
+            SetError("");
+            UpdateCrosshairPreview();
+        }
     }
 
     private CrosshairAppearance ReadCrosshair() => new()
@@ -260,21 +378,27 @@ public sealed partial class SettingsWindow
         Shape = sightType.SelectedIndex switch
         {
             1 => CrosshairShape.Dot, 2 => CrosshairShape.Ring,
+            3 => CrosshairShape.Square, 4 => CrosshairShape.Quad,
             _ => centerDot.SelectedIndex == 0 ? CrosshairShape.CrossDot : CrosshairShape.Cross
         },
         Color = crosshairColor.Text.Trim().ToUpperInvariant(),
         OutlineColor = outlineColor.Text.Trim().ToUpperInvariant(), OutlineOpacity = (int)outlineOpacity.Value,
-        TShape = tShape.SelectedIndex == 0, Outline = crosshairOutline.SelectedIndex == 0, Size = (int)crosshairSize.Value,
+        Cs2 = gameSettings is null ? null : gameSettings with { Dot = centerDot.SelectedIndex == 0 },
+        TShape = tShape.SelectedIndex == 0, Outline = crosshairOutline.SelectedIndex != 1,
+        HalfOutline = crosshairOutline.SelectedIndex == 2, Size = (int)crosshairSize.Value,
         Thickness = (int)crosshairThickness.Value, Gap = (int)crosshairGap.Value, Opacity = (int)crosshairOpacity.Value,
         OffsetX = (int)offsetX.Value, OffsetY = (int)offsetY.Value
     };
 
     private void UpdateCrosshairPreview()
     {
-        crosshairHint.Text = $"按 {currentSettings().CrosshairHotkey} 显示准心，实时校准后请保存设置。";
+        crosshairHint.Text = $"按 {currentSettings().CrosshairHotkey} 显示准心。" + (gameSettings == null
+            ? "粘贴代码可导入，导出使用当前预览。"
+            : $"按 {gameSettings.ScreenHeight}p 的数值编辑，预览按屏幕高度缩放。请保存设置。");
         var style = ReadCrosshair().Validated();
-        crosshairPreview.Update(style);
-        crosshairDetail.Update(style);
+        var previewStyle = style.ForScreen(ScreenHeight);
+        crosshairPreview.Update(previewStyle);
+        crosshairDetail.Update(previewStyle);
         if (crosshairPane.Visibility == Visibility.Visible) CrosshairPreviewChanged?.Invoke(style);
     }
 }

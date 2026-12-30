@@ -42,6 +42,7 @@ public sealed partial class SettingsWindow : Window
     private readonly CheckBox autoUpdate = new() { Tag = "关闭", Content = "开启" };
     private readonly TextBox autoUpdateDays = new();
     private int aboutPageIndex;
+    private readonly Border editorFooter;
     internal AppUpdates? Updates { get; init; }
     private readonly ComboBox fonts = new();
     private readonly ComboBox parameterFonts = new();
@@ -188,13 +189,13 @@ public sealed partial class SettingsWindow : Window
         feedback.Children.Add(error);
         feedback.Children.Add(saved);
         actionBar.Children.Add(feedback);
-        var bottom = new Border
+        editorFooter = new Border
         {
             BorderBrush = OverlayWindow.Brush("#2B2B2E"), BorderThickness = new Thickness(0, 1, 0, 0),
             Padding = new Thickness(24, 12, 24, 12), Child = actionBar
         };
-        DockPanel.SetDock(bottom, Dock.Bottom);
-        editor.Children.Add(bottom);
+        DockPanel.SetDock(editorFooter, Dock.Bottom);
+        editor.Children.Add(editorFooter);
         editor.Children.Add(pageHost);
 
         preview = new OverlaySettingsPreview((Style)FindResource("Option"));
@@ -304,7 +305,7 @@ public sealed partial class SettingsWindow : Window
         AddNumber(panel, "奖励联网更新", rewardMinutes, $"分钟（1～{Settings.MaxRewardRefreshMinutes}）");
         Note(panel, "读取间隔越短，切图和关卡变化显示越快。奖励更新间隔控制联网查询频率；断网后每 30 秒重试。");
         panel.Children.Add(Button("立即更新奖励", () => { refresh(); SetError("已请求更新奖励。"); }, false));
-        Note(panel, "在 FYS 助手的直播中心 → 直播助手 → 显示内容中勾选“地图”和“关卡”。叠层文本生成后会自动读取。");
+        Note(panel, "在 FYS 助手的直播中心 → 直播助手 → 显示内容中勾选“区服”“人数”“地图”和“关卡”。通关和低保统计都需要确认至少 24 人。");
 
         panel = AddPage("外观与字体", "\uE8D2");
         var appearance = AddOverlayTabs(panel);
@@ -400,6 +401,7 @@ public sealed partial class SettingsWindow : Window
         Note(panel, "“当前无法获取该地图信息”仍会显示。拖动模式下可右键悬浮窗打开操作菜单。");
 
         AddKzPage();
+        AddStatisticsPage();
         AddCrosshairPage();
 
         shortcutPageIndex = pages.Count;
@@ -925,6 +927,7 @@ public sealed partial class SettingsWindow : Window
         title.Margin = new Thickness(0, 16, 0, 8);
         (string Version, string Summary)[] releases =
         [
+            ("1.4.3.1", "新增 ZE 回合计时、低保预估、换图云点汇总和近 7 天统计，支持查看 ZE 回合明细与魔兽混战击杀。屏幕准心支持导入 CS2 和旧版 CSGO- 代码，导出时自动复制新版静态准心代码。"),
             ("1.4.2.2", "修复旧版更新器提示「Windows x64 更新包缺少文件或格式无效」的问题。"),
             ("1.4.2.1", "修复准心偏移，新增准心位置校准，统一界面圆角。"),
             ("1.4.2.0", "首次安装可选择是否配置 GSI，升级时自动更新已有的标准配置。地图参数仅在 ZE 地图显示。de_ 和 cs_ 地图支持玩家数据悬浮窗，可恢复默认八项。按 Ctrl+Alt+K 开关自定义准心。"),
@@ -1221,7 +1224,9 @@ public sealed partial class SettingsWindow : Window
         pageHost.Content = page;
         bool about = button.Parent == sidebarFooter;
         bool kz = index == kzPageIndex;
-        rightPane.Visibility = about ? Visibility.Collapsed : Visibility.Visible;
+        bool wide = about || index == statisticsPageIndex;
+        editorFooter.Visibility = index == statisticsPageIndex ? Visibility.Collapsed : Visibility.Visible;
+        rightPane.Visibility = wide ? Visibility.Collapsed : Visibility.Visible;
         bool parameterEditor = (index == 1 && parameterTab.IsChecked == true) ||
             (index == 2 && displayParameterTab.IsChecked == true);
         bool showParameters = index == shortcutPageIndex || parameterEditor;
@@ -1238,7 +1243,7 @@ public sealed partial class SettingsWindow : Window
         parameterPane.Visibility = showParameters ? Visibility.Visible : Visibility.Collapsed;
         if (showParameters) UpdateParameterPreview();
         kzMapPanel.Visibility = kz ? Visibility.Visible : Visibility.Collapsed;
-        Grid.SetColumnSpan(editor, about ? 2 : 1);
+        Grid.SetColumnSpan(editor, wide ? 2 : 1);
     }
 
     private RadioButton Option(object content, string group) => new()
@@ -1274,7 +1279,7 @@ public sealed partial class SettingsWindow : Window
     private void UpdatePathStatus()
     {
         if (loadingSettings) return;
-        if (UsesGsi && string.IsNullOrWhiteSpace(path.Text)) { pathStatus.Text = "未指定文本，关卡由奖励配置或 CT 比分确定。"; return; }
+        if (UsesGsi && string.IsNullOrWhiteSpace(path.Text)) { pathStatus.Text = "未指定文本，关卡可推断，但无法确认人数或累计 ZE 云点。"; return; }
         if (!BroadcastFiles.TryNormalize(path.Text, out var normalized)) { pathStatus.Text = "请填写叠层文本的完整路径，或点击“选择文件”。"; return; }
         var broadcast = BroadcastReader.Read(normalized);
         pathStatus.Text = broadcast.FileUnavailable ? broadcast.Error + "。" : "叠层文本可读取。" + broadcast.Error;
@@ -1290,7 +1295,7 @@ public sealed partial class SettingsWindow : Window
             ? "地图由 GSI 读取。关卡优先使用匹配的叠层文本，其次使用单关奖励配置或 CT 比分。"
             : "地图和关卡均从直播助手叠层文本读取。";
         gsiConfigLabel.Text = "CS2 GSI 配置（地图识别、玩家数据与 KZ 探测）";
-        broadcastPathLabel.Text = usesGsi ? "叠层文本路径（可选，用于读取关卡）" : "叠层文本路径";
+        broadcastPathLabel.Text = usesGsi ? "叠层文本路径（关卡和结算人数）" : "叠层文本路径";
         gsiStageControls.Visibility = usesGsi ? Visibility.Visible : Visibility.Collapsed;
         if (!usesGsi && string.IsNullOrWhiteSpace(path.Text)) path.Text = BroadcastFiles.DefaultPath;
         UpdatePathStatus();

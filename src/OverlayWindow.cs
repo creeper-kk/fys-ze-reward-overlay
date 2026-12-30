@@ -19,6 +19,7 @@ public sealed class OverlayWindow : Window
     private readonly bool demo;
     private readonly bool interactiveSetup;
     private readonly RewardRepository rewards;
+    private readonly GameStatistics statistics;
     private readonly KzMaps kzMaps = new();
     private readonly DispatcherTimer timer = new() { Interval = TimeSpan.FromMilliseconds(600) };
     private readonly DispatcherTimer gsiStatusTimer = new() { Interval = TimeSpan.FromSeconds(1) };
@@ -66,6 +67,7 @@ public sealed class OverlayWindow : Window
         this.demo = demo;
         this.interactiveSetup = interactiveSetup;
         rewards = new RewardRepository(Path.Combine(directory, "cache"));
+        statistics = new GameStatistics(directory);
         ApplyUpdateIntervals();
         Title = demo ? "ZE 奖励悬浮窗 · 演示" : "ZE 奖励悬浮窗";
         WindowStyle = WindowStyle.None;
@@ -111,6 +113,8 @@ public sealed class OverlayWindow : Window
             UpdateGsiStatus();
             UpdateKzMap();
             var live = gsi?.OverlayMap;
+            settingsWindow?.UpdateStatistics(statistics);
+            if (!demo && lastDisplay is { Reward: not null } displayed) RenderWithEstimate(displayed);
             if (playerMode != (live?.Player is not null)) Tick();
             else if (playerMode) return;
             else if (live is not null) UpdateParameters(live);
@@ -245,12 +249,12 @@ public sealed class OverlayWindow : Window
         {
             identity = broadcast.Identity;
             generation++;
-            Render(DisplayInfo.Resolve(broadcast, data));
+            RenderWithEstimate(DisplayInfo.Resolve(broadcast, data), updateReward: true);
         }
         else if (lastDisplay is { Available: true } displayed &&
             (settings.UseNativeDamage ? displayed.RoundDamage != broadcast.RoundDamage : displayed.Kills != broadcast.Kills))
         {
-            Render(displayed with { Kills = broadcast.Kills, RoundDamage = broadcast.RoundDamage });
+            RenderWithEstimate(displayed with { Kills = broadcast.Kills, RoundDamage = broadcast.RoundDamage });
         }
         if (!broadcast.CanFetchRewards || loading) return;
         FetchAndRender(broadcast, generation);
@@ -270,7 +274,7 @@ public sealed class OverlayWindow : Window
                 if (version == generation && latest.Identity == broadcast.Identity)
                 {
                     settingsWindow?.UpdateInferredStage(latest, data, stageOffset);
-                    Render(DisplayInfo.Resolve(latest, data));
+                    RenderWithEstimate(DisplayInfo.Resolve(latest, data), updateReward: true);
                 }
                 else retry = true;
             }
@@ -296,6 +300,22 @@ public sealed class OverlayWindow : Window
     internal void AttachGsi(GsiListener listener)
     {
         gsi = listener;
+        listener.FrameReceived += frame => Dispatcher.BeginInvoke(() =>
+        {
+            if (quitting) return;
+            var finished = statistics.Observe(frame, settings);
+            if (finished is not null && !settings.Hides(OverlayField.MapPoints))
+                tray?.ShowBalloonTip(5000, "ZE 换图结算 · " + finished.Map,
+                    $"预计 {finished.Points} 云点（通关 {finished.Passes}，低保 {finished.Minimum}）", Forms.ToolTipIcon.Info);
+            if (statistics.RoundStarted)
+            {
+                Tick();
+                var game = GsiListener.ResolveBroadcast(frame.Map, frame.Server, frame.CtScore, settings.BroadcastPath);
+                if (settings.MapSource == MapSource.Gsi) game = WithStageOffset(game);
+                var data = rewards.GetLastResult(game.Map) ?? rewards.GetLocalFallback(game.Map);
+                statistics.UseReward(DisplayInfo.Resolve(game, data));
+            }
+        });
         listener.CombatStatsChanged += OnCombatStatsChanged;
         listener.PlayerChanged += () => Dispatcher.BeginInvoke(DispatcherPriority.Background, () =>
         {
@@ -398,10 +418,13 @@ public sealed class OverlayWindow : Window
             stageOffsetScope = scope;
             stageOffset = 0;
         }
-        return broadcast.CtScore is int score
+        return WithStageOffset(broadcast);
+    }
+
+    private Broadcast WithStageOffset(Broadcast broadcast) =>
+        broadcast.CtScore is int score && stageOffsetScope == (broadcast.Map, broadcast.ServerNumber)
             ? broadcast with { Stage = (int)Math.Clamp((long)score + 1 + stageOffset, 1, int.MaxValue) }
             : broadcast;
-    }
 
     private void AdjustStageOffset(int step)
     {
@@ -414,6 +437,13 @@ public sealed class OverlayWindow : Window
         if (adjusted == stage) return;
         stageOffset = adjusted - (score + 1);
         Tick();
+    }
+
+    private void RenderWithEstimate(DisplayInfo info, bool updateReward = false)
+    {
+        if (updateReward) statistics.UseReward(info);
+        var estimate = gsi?.State == GsiListener.ConnectionState.Receiving ? statistics.ForDisplay(info) : null;
+        Render(info with { Estimate = estimate });
     }
 
     private void Render(DisplayInfo info)
@@ -679,6 +709,7 @@ public sealed class OverlayWindow : Window
         }
         settingsWindow = new SettingsWindow(() => settings, ApplySettings, RefreshRewards, ResetPosition, ToggleLock, AdjustStageOffset)
         { Updates = Updates };
+        settingsWindow.UpdateStatistics(statistics);
         settingsWindow.CrosshairPreviewChanged += style => crosshairWindow?.Update(style);
         settingsWindow.Closed += (_, _) =>
         {
@@ -785,6 +816,7 @@ public sealed class OverlayWindow : Window
         Render(DisplayInfo.Resolve(BroadcastReader.Parse("地图: fys_lobby_liyue"), null));
         SaveVisual(card.Element, Path.Combine(output, "unavailable-preview.png"), new Size(double.PositiveInfinity, double.PositiveInfinity));
         var settingsPreview = new SettingsWindow(() => settings, (_, _) => null, () => { }, () => { }, () => { }, _ => { });
+        settingsPreview.UpdateStatistics(statistics);
         var layout = (FrameworkElement)settingsPreview.Content;
         var settingsSize = new Size(1180, 750);
         layout.Width = settingsSize.Width;
@@ -794,6 +826,8 @@ public sealed class OverlayWindow : Window
             settingsPreview.SelectPreviewTab(i);
             SaveVisual(layout, Path.Combine(output, "settings-tab-" + i + ".png"), settingsSize);
         }
+        settingsPreview.PreviewRoundDetails();
+        SaveVisual(layout, Path.Combine(output, "settings-ze-rounds.png"), settingsSize);
         settingsPreview.PreviewParameterAppearance();
         SaveVisual(layout, Path.Combine(output, "settings-parameters.png"), settingsSize);
         settingsPreview.PreviewParameterFields();

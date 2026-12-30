@@ -14,6 +14,7 @@ namespace FysZeRewardOverlay;
 
 public record Broadcast(string Map, string Title, int? Stage, string StageText, string Error, bool FileUnavailable = false)
 {
+    internal int? PlayerCount { get; init; }
     internal int? ServerNumber { get; init; }
     internal PlayerSnapshot? Player { get; init; }
     internal bool IsGsiStageFallback { get; init; }
@@ -22,7 +23,7 @@ public record Broadcast(string Map, string Title, int? Stage, string StageText, 
     public int? RoundDamage { get; init; }
     public bool IsZe => Regex.IsMatch(Map, @"^ze_[a-z0-9_-]{1,120}$", RegexOptions.IgnoreCase);
     internal bool CanFetchRewards => IsZe && (IsGsiStageFallback || (Stage.HasValue && Error.Length == 0));
-    public string Identity => Map + "|" + Title + "|" + Stage + "|" + StageText + "|" + Error + "|" + FileUnavailable + "|" + ServerNumber + "|" + CtScore;
+    public string Identity => Map + "|" + Title + "|" + Stage + "|" + StageText + "|" + Error + "|" + FileUnavailable + "|" + ServerNumber + "|" + CtScore + "|" + PlayerCount;
 
     internal int? GetSingleRewardStage(RewardData? data) =>
         IsGsiStageFallback && data?.Rewards is { Count: 1 } rewards ? rewards.Keys.Single() : null;
@@ -67,10 +68,12 @@ public static class BroadcastReader
         string map = "", title = "", stageText = "";
         int? stage = null;
         int? serverNumber = null;
+        int? playerCount = null;
+        int countLines = 0;
         int mapLines = 0, stageLines = 0;
         foreach (var line in raw.TrimStart('\uFEFF').Replace("\r", "").Split('\n'))
         {
-            var match = Regex.Match(line, @"^\s*(?<key>区服|地图(?:名称)?|Map|译名|当前关卡|关卡|当前阶段|Stage|Level)\s*[:：]\s*(?<value>.*?)\s*$", RegexOptions.IgnoreCase);
+            var match = Regex.Match(line, @"^\s*(?<key>区服|(?:在线|服务器)?人数|地图(?:名称)?|Map|译名|当前关卡|关卡|当前阶段|Stage|Level)\s*[:：]\s*(?<value>.*?)\s*$", RegexOptions.IgnoreCase);
             if (!match.Success) continue;
             var key = match.Groups["key"].Value;
             var value = match.Groups["value"].Value.Trim();
@@ -81,6 +84,13 @@ public static class BroadcastReader
             }
             else if (key == "译名") title = value;
             else if (key == "区服") serverNumber = FysServer.ParseNumber(value);
+            else if (key.EndsWith("人数", StringComparison.Ordinal))
+            {
+                countLines++;
+                var count = Regex.Match(value, @"^([0-9]{1,3})(?:\s*[/／]\s*([0-9]{1,3}))?$");
+                if (count.Success && int.TryParse(count.Groups[1].Value, out int current) &&
+                    (!count.Groups[2].Success || int.Parse(count.Groups[2].Value) >= current)) playerCount = current;
+            }
             else
             {
                 stageLines++;
@@ -94,11 +104,12 @@ public static class BroadcastReader
         if (mapLines == 0) return Invalid("当前未连接服务器或未提供地图信息");
         if (mapLines != 1 || stageLines > 1) return Invalid(BroadcastFiles.DisplayName + "正在更新或字段重复");
         if (!Regex.IsMatch(map, @"^[a-z0-9_-]{1,124}$")) return Invalid("未读取到有效地图名称");
-        return new(map, title, stage, stageText, "") { ServerNumber = serverNumber };
+        return new(map, title, stage, stageText, "") { ServerNumber = serverNumber, PlayerCount = countLines == 1 ? playerCount : null };
     }
 }
 
-public record Reward(int RankPasses, int RankDamage, int EconPasses, int EconDamage)
+public record Reward(int RankPasses, int RankDamage, int EconPasses, int EconDamage,
+    decimal? RankIntern = null, decimal? EconIntern = null)
 {
     public long GetRankPasses(bool isSvip, long damagePoints = 0) =>
         isSvip ? RankPasses + (long)Math.Floor((RankPasses + (decimal)damagePoints) * 0.2m) : RankPasses;
@@ -140,7 +151,11 @@ public static class RewardParser
                 if (!entry.Value.TryGetProperty(name, out var value) || !value.TryGetInt32(out var n) || n < 0) throw new FormatException("奖励字段缺失或无效: " + name);
                 return n;
             }
-            if (!result.TryAdd(stage, new(Read("rankPasses"), Read("rankDamage"), Read("econPasses"), Read("econDamage")))) throw new FormatException("奖励关卡重复");
+            decimal? Rate(string name) =>
+                entry.Value.TryGetProperty(name, out var value) && value.ValueKind == JsonValueKind.Number &&
+                value.TryGetDecimal(out var rate) && rate is >= 0 and <= int.MaxValue ? rate : null;
+            if (!result.TryAdd(stage, new(Read("rankPasses"), Read("rankDamage"), Read("econPasses"), Read("econDamage"),
+                Rate("rankIntern"), Rate("econIntern")))) throw new FormatException("奖励关卡重复");
         }
         if (result.Count == 0) throw new FormatException("奖励配置为空");
         return result;
@@ -154,6 +169,9 @@ public record RewardData(Dictionary<int, Reward>? Rewards, DateTimeOffset? Fetch
 public record DisplayInfo(bool Available, string Map, string Title, int? Stage, Reward? Reward, string Source, string Detail)
 {
     internal KzOverlayInfo? Kz { get; init; }
+    internal RoundEstimate? Estimate { get; init; }
+    internal int? PlayerCount { get; init; }
+    internal int? ServerNumber { get; init; }
     public const string UnavailableText = "当前无法获取该地图信息";
     public const string InferredStageUnavailableText = "当前关卡暂无地图奖励,或请手动核对关卡数据";
     public bool StageInferred { get; init; }
@@ -169,7 +187,7 @@ public record DisplayInfo(bool Available, string Map, string Title, int? Stage, 
         int? stage = configuredStage ?? broadcast.Stage;
         bool inferred = configuredStage is null && broadcast.CtScore.HasValue;
         DisplayInfo Fail(string reason) => new(false, broadcast.Map, broadcast.Title, stage, null, "", reason)
-            { StageInferred = inferred };
+            { StageInferred = inferred, ServerNumber = broadcast.ServerNumber, PlayerCount = broadcast.PlayerCount };
         if (configuredStage is null && broadcast.Error.Length > 0) return Fail(broadcast.Error);
         if (!broadcast.IsZe) return Fail("当前不是 ZE 地图");
         if (stage is null) return Fail(broadcast.StageText.Length == 0 ? BroadcastFiles.DisplayName + "未提供当前关卡" : "无法识别关卡：" + broadcast.StageText);
@@ -182,7 +200,8 @@ public record DisplayInfo(bool Available, string Map, string Title, int? Stage, 
         var detail = data.Bundled ? "使用发布时打包的奖励配置" : data.Offline
             ? "使用上次成功获取的配置" : "伤害转化比 = 伤害 : 1 点货币";
         return new(true, broadcast.Map, broadcast.Title, stage, reward, source, detail)
-            { StageInferred = inferred, Kills = broadcast.Kills, RoundDamage = broadcast.RoundDamage };
+            { StageInferred = inferred, Kills = broadcast.Kills, RoundDamage = broadcast.RoundDamage,
+                ServerNumber = broadcast.ServerNumber, PlayerCount = broadcast.PlayerCount };
     }
     public static string Ratio(int number) => number == 0 ? "未启用" : number.ToString("N0", CultureInfo.InvariantCulture) + " : 1";
 }

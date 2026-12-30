@@ -41,6 +41,19 @@ internal sealed record ReleaseCheck(string Tag, string PageUrl, int Comparison, 
         return new("v" + version, Repository.TrimEnd('/') + "/releases", 0, reader.ReadToEnd(), null);
     }
 
+    // Keep the bundled setup instructions above online or cached release notes.
+    internal static ReleaseCheck? WithInstalledNotes(string version, ReleaseCheck? release)
+    {
+        var bundled = GetBundledRelease(version);
+        if (release is null || string.IsNullOrWhiteSpace(release.Notes)) return bundled ?? release;
+        if (bundled is null) return release;
+        int heading = bundled.Notes.IndexOf("## v" + version, StringComparison.Ordinal);
+        if (heading <= 0) return release;
+        string setup = bundled.Notes[..heading].Trim().ReplaceLineEndings("\n");
+        if (release.Notes.ReplaceLineEndings("\n").Contains(setup, StringComparison.Ordinal)) return release;
+        return release with { Notes = setup + "\n\n" + release.Notes };
+    }
+
     private static async Task<ReleaseCheck?> GetAsync(string repository, string endpoint, string localVersion, HttpClient? client, bool allowMissing)
     {
         var repo = new Uri(repository);

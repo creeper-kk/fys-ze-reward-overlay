@@ -13,7 +13,7 @@ CrosshairTests.Run(Check);
 const string json = """
 // official reward field names
 { "1": { "rankPasses":30,"rankDamage":35000,"econPasses":25,"econDamage":38000 },
-  "4": { "rankPasses":18,"rankDamage":20000,"econPasses":12,"econDamage":24000, }, }
+  "4": { "rankPasses":18,"rankDamage":20000,"econPasses":12,"econDamage":24000,"rankIntern":0.6,"econIntern":0.5, }, }
 """;
 var parsed = RewardParser.Parse(json);
 var broadcast = BroadcastReader.Parse("区服: [风云社] 僵尸逃跑①\n地图: ze_ffxii_westersand_v7_t\n译名: 西沙\n关卡: 4/4");
@@ -339,11 +339,20 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
     Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
         "the final KZ release supersedes the preview build");
-    Check(ReleaseCheck.LocalVersion == "1.4.2.2" &&
-        ReleaseCheck.TryCompare("v1.4.2.2", "1.4.2.1", out int updateOrder) && updateOrder > 0 &&
-        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.2.2" } bundledUpdate &&
-        bundledUpdate.Notes.Contains("更新包缺少文件或格式无效") && ReleaseCheck.GetBundledRelease("1.4.2.1") is null,
-        "the packaging fix supersedes the affected release and ships its own offline notes");
+    Check(ReleaseCheck.LocalVersion == "1.4.3.1" &&
+        ReleaseCheck.TryCompare("v1.4.3.1", "1.4.2.2", out int updateOrder) && updateOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.3.1" } bundledUpdate &&
+        bundledUpdate.Notes.Contains("CS2 准心代码") && bundledUpdate.Notes.Contains("统计信息") &&
+        ReleaseCheck.GetBundledRelease("1.4.2.2") is null,
+        "the statistics and crosshair release supersedes the packaging fix and ships its own offline notes");
+    var localNotes = ReleaseCheck.WithInstalledNotes(ReleaseCheck.LocalVersion, null)!;
+    var onlineNotes = ReleaseCheck.WithInstalledNotes(ReleaseCheck.LocalVersion, localNotes with { Notes = "线上说明" })!;
+    Check(localNotes.Notes.StartsWith("使用 ZE 统计前") && onlineNotes.Notes.Contains("启用 CS2 GSI") &&
+        onlineNotes.Notes.Contains("「区服」「人数」「地图」「关卡」") && onlineNotes.Notes.Contains("24 人") &&
+        onlineNotes.Notes.EndsWith("线上说明"), "first launch includes ZE setup for bundled, cached and online release notes");
+    var matchingNotes = localNotes with { Notes = localNotes.Notes.ReplaceLineEndings("\r\n") };
+    Check(ReleaseCheck.WithInstalledNotes(ReleaseCheck.LocalVersion, matchingNotes) == matchingNotes,
+        "matching release notes do not repeat the first-launch setup instructions");
     releaseHandler.Status = HttpStatusCode.OK;
     releaseHandler.Body = """{"tag_name":"latest"}""";
     bool invalidRelease = false;
@@ -576,6 +585,11 @@ try
     settings.Export(exported);
     var imported = Settings.Import(exported);
     Check(imported.Hotkeys[5] == "Ctrl+F3" && imported.Crosshair == settings.Crosshair, "custom crosshair settings survive export and import");
+    var gameProfile = imported.Copy();
+    gameProfile.Crosshair = CrosshairCode.Import("CSsNwa7oeYoRNiRWDNFuWkKojpTuqO7f4KyCsaUxonMtqD", 1080)!;
+    var gameBackup = Path.Combine(temporary, "cs2-settings.json");
+    gameProfile.Export(gameBackup);
+    Check(Settings.Import(gameBackup).Crosshair == gameProfile.Crosshair, "CS2 reference pixels, alpha and scope settings survive profile serialization");
     var playerCopy = imported.Copy();
     playerCopy.PlayerAppearance.HiddenFields.Clear();
     playerCopy.PlayerAppearance.Styles.Clear();
@@ -661,6 +675,7 @@ try
     }
 
     var clock = new FakeTimeProvider();
+    StatisticsTests.Run(Check, temporary);
     int port;
     using (var socket = new TcpListener(IPAddress.Loopback, 0))
     {
@@ -671,6 +686,8 @@ try
     using (var client = new HttpClient(new HttpClientHandler { UseProxy = false }) { Timeout = TimeSpan.FromSeconds(5) })
     {
         var endpoint = $"http://127.0.0.1:{port}/";
+        GameFrame? frame = null;
+        gsi.FrameReceived += value => frame = value;
         async Task<HttpStatusCode> Push(string body)
         {
             using var content = new StringContent(body, Encoding.UTF8, "application/json");
@@ -678,6 +695,34 @@ try
             return response.StatusCode;
         }
         Check(gsi.Read(input).Map == "", "GSI ignores TXT before the first game update");
+        File.WriteAllText(input, "地图: ze_lego\n人数: 24/64");
+        await Push("""{"map":{"name":"ze_lego","round":3,"team_ct":{"score":1}},"round":{"phase":"over","win_team":"T"},"provider":{"steamid":"1"},"player":{"steamid":"1","team":"T","state":{"health":0}}}""");
+        Check(frame is { Phase: "over", Winner: "T", Team: "T", Health: 0, Round: 3 } &&
+            gsi.Read(input) is { PlayerCount: 24, Stage: 2 }, "GSI forwards local settlement state and keeps TXT population when inferring the stage");
+        await Push("""{"map":{"name":"ze_lego"},"round":{"phase":"over","win_team":"CT"},"provider":{"steamid":"1"},"player":{"steamid":"2","team":"CT","state":{"health":100}}}""");
+        Check(frame is { Team: null, Health: null, Winner: "CT" }, "a spectated CT cannot qualify for a clear");
+        var replay = new GameStatistics(Directory.CreateDirectory(Path.Combine(temporary, "replay")).FullName, clock);
+        var replaySettings = new Settings { BroadcastPath = input };
+        void ObserveFrame(GameFrame value)
+        {
+            replay.Observe(value, replaySettings);
+            if (replay.RoundStarted)
+                replay.UseReward(DisplayInfo.Resolve(GsiListener.ResolveBroadcast(value.Map, value.Server, value.CtScore, input), data));
+        }
+        gsi.FrameReceived += ObserveFrame;
+        await Push("""{"map":{"name":"ze_lego","round":3,"team_ct":{"score":3}},"round":{"phase":"freezetime"}}""");
+        const string liveZe = """{"map":{"name":"ze_lego","round":3,"team_ct":{"score":3}},"round":{"phase":"live"},"provider":{"steamid":"1"},"player":{"steamid":"1","team":"CT","state":{"health":50},"match_stats":{"kills":16}}}""";
+        for (int i = 0; i < 12; i++)
+        {
+            await Push(liveZe);
+            clock.Advance(TimeSpan.FromSeconds(5));
+        }
+        const string wonZe = """{"map":{"name":"ze_lego","round":4,"team_ct":{"score":4}},"round":{"phase":"over","win_team":"CT"},"provider":{"steamid":"1"},"player":{"steamid":"1","team":"CT","state":{"health":50},"match_stats":{"kills":16}}}""";
+        await Push(wonZe);
+        await Push(wonZe);
+        gsi.FrameReceived -= ObserveFrame;
+        Check(replay.RecentRounds() is [{ Result: "通关", Stage: 4, Inferred: true, Players: 24, Points: 18,
+            Duration: "01:00", DamageText: "16k" }], "loopback replay locks the live stage before CT score advances and deduplicates final packets");
         Check(await Push("""{"map":{"name":"ZE_LEGO 僵尸逃跑①","round":4,"team_ct":{"score":2}}}""") == HttpStatusCode.OK, "loopback receiver accepts a CS2 GSI POST");
         var mapOnly = gsi.Read("");
         Check(mapOnly is { Map: "ze_lego", Stage: 3, CtScore: 2, FileUnavailable: false }, "GSI uses CT score plus one independently of the round number");

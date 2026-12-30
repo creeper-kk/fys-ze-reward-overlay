@@ -23,6 +23,7 @@ internal static class CrosshairTests
 
     private static void Verify(Action<bool, string> check)
     {
+        VerifyCodes(check);
         (string Ratio, (int Width, int Height)[] Modes)[] groups =
         [
             ("16:10", [(1280, 800), (1440, 900), (1680, 1050), (1920, 1200), (2560, 1600), (3840, 2400)]),
@@ -83,6 +84,8 @@ internal static class CrosshairTests
         {
             var style = new CrosshairAppearance { Shape = shape, Thickness = thickness, Size = thickness + 4,
                 OffsetX = -5, OffsetY = 2, Outline = thickness != 1 };
+            if (shape is CrosshairShape.Quad or CrosshairShape.Square)
+                style = style with { Gap = 6, Cs2 = new(1080, false, 255, 255, 58u << 21, 90) };
             var bounds = new System.Drawing.Rectangle(-width, 100, width, 1080);
             var view = new CrosshairView();
             VisualTreeHelper.SetRootDpi(view, new DpiScale(scale, scale));
@@ -93,6 +96,49 @@ internal static class CrosshairTests
         }
         check(renders > 0, $"{renders} rendered crosshairs centered within 0.1 physical pixel");
         VerifyEditor(check);
+    }
+
+    // Classic dynamic, follow recoil on, spread 255, T, center dot, negative gap and half outline.
+    private const string Dynamic = "CSDDNRM6Fx6uWSeQMREW4P8vQuj8UwKuOsyHEsdw6ifykW";
+    private const string Static = "CSOEpXZyDiwUcU3tV9ax74NOAyWWTeTNFoMJmcvmXYuxcS";
+
+    private static void VerifyCodes(Action<bool, string> check)
+    {
+        CrosshairAppearance Decode(string code) => CrosshairCode.Import(code, 1080) ?? throw new Exception("Rejected " + code);
+        string Encode(CrosshairAppearance style) => CrosshairCode.Export(style, 1080);
+        var sample = Decode(" CSyAqUtN69wWNvDFi89hfa9qHCnj5JURoPsvD99oC8V6wL\r\n");
+        check(sample is { Shape: CrosshairShape.Cross, Gap: 3, Thickness: 3, Size: 8, Color: "#00FF87", Outline: false }
+            && sample.ForScreen(1440) is { Gap: 4, Thickness: 4, Size: 11 }
+            && Encode(sample) == "CSqqVrCAEDYvroG3i6JWWFMDsLGEGYmhc5ysQfvBujRC7L",
+            "game code retains reference pixels across resolutions and exports with zero spread");
+        var dynamic = Decode(Dynamic);
+        check(dynamic is { Shape: CrosshairShape.CrossDot, TShape: true, Gap: -2, Thickness: 3, Size: 8,
+            HalfOutline: true, Color: "#112233", OutlineColor: "#445566", Opacity: 53, OutlineOpacity: 60 }
+            && Encode(dynamic) == Static && Encode(Decode(Static)) == Static,
+            "static export clears recoil and spread while retaining exact RGBA, signed gap, split and scope settings");
+        var quad = Decode("CSsNwa7oeYoRNiRWDNFuWkKojpTuqO7f4KyCsaUxonMtqD");
+        check(quad is { Shape: CrosshairShape.Quad, Gap: 14, HalfOutline: true }
+            && Encode(quad) == "CSXvibu6kp6QmLwOrJayX9q7tonT8sWQeeZ8mVdotyXdyk"
+            && Decode("CSYqRyXsTcYsZjiddA6PcDs2E3fx9zfoAy2O7DjiR2ffSa").Shape == CrosshairShape.Quad
+            && Decode("CSp7nWjJdN27tYOC6JvLsos3SbkwJVeFmp5aNeEQCGA5aZ").Shape == CrosshairShape.Ring,
+            "quadrant and circle retain their shape when converted to static");
+        check(Encode(new() { OffsetX = 8, OffsetY = -9 }) == "CSEiOHfxKA68mjeMUqOLifMCK6ipCCnJvtvnMD5Y4bDVWM"
+            && Decode(Encode(new() { Shape = CrosshairShape.Dot, Size = 9 })) is { Shape: CrosshairShape.Dot, Thickness: 9 }
+            && Decode(Encode(new() { Shape = CrosshairShape.Ring, Size = 7 })) is { Shape: CrosshairShape.Ring, Gap: 6, Thickness: 3 },
+            "local cross, dot and ring export in CS2 units without position calibration");
+        const string zeroSum = "CSiQTE4aNfORKBw5EMkufBABTjk6AKABay4VbpbOPVMCAA";
+        check(Encode(Decode(zeroSum)) == zeroSum, "preserve a leading zero checksum");
+        check(Decode("CSGO-7ANjy-XxRae-25YoE-7Bfnp-QQSFE") is { Shape: CrosshairShape.Cross, Gap: 2, Size: 4,
+                Thickness: 1, Color: "#00FF00", Outline: false }
+            && Decode("CSGO-uVqdV-kiMzk-Wyj32-EVoYP-eUs7C") is { Shape: CrosshairShape.CrossDot, Thickness: 3, Outline: true }
+            && Decode("CSGO-pSHZ7-rKjA9-ozP3T-2Sjx3-CLTVP") is { Shape: CrosshairShape.Square, HalfOutline: true },
+            "convert legacy v1, v3 and v4 codes to static pixel shapes");
+        string[] invalid = ["", Static[..^1], Static + "A", "CSA" + Static[3..], "CS0" + Static[3..],
+            "CS" + new string('9', 44), "CSGO-GADqf-jjyJ8-cSP2r-smZRo-TO2xK", "CSGO-7ANjy-XxRae-25YoE-7Bfnp-QQSFA",
+            "CSDGUe2Bb4efdWRf3nn9oASUCi2dNqwuSFMLVh5ZrH8vre", "CSka8MziCyRCwWrHxpekbuAUPFvSDCnJvtvnMD5Y4bDVWM",
+            "CS4BYpj7XCCuZfQ9f74F7CZKoVB2uHYttV2GPqsaPRKure"];
+        check(invalid.All(code => CrosshairCode.Import(code, 1080) == null),
+            "reject malformed, mismatched, overflow, match, reserved and unsupported codes");
     }
 
     private static Vector RenderError(CrosshairView view, System.Drawing.Rectangle bounds, double scale, CrosshairAppearance style)
@@ -154,6 +200,29 @@ internal static class CrosshairTests
         check(live == settings.Crosshair && editor.CrosshairDraft == null, "leaving the editor restores saved calibration");
         page.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
         x.Text = "8";
+        y.Value = 4;
+        var code = controls.OfType<TextBox>().Single(b => AutomationProperties.GetLabeledBy(b) is TextBlock { Text: "CS2 准心代码" });
+        string? clipboard = null;
+        editor.CopyCrosshairCode = text => clipboard = text;
+        code.Text = Dynamic;
+        Click("导入");
+        var draft = editor.CrosshairDraft;
+        check(live == draft && draft is { OffsetX: 8, OffsetY: 4, Gap: -2, HalfOutline: true } &&
+            settings.Crosshair.Shape == CrosshairShape.Dot, "import previews without saving or changing calibration");
+        code.Text = "bad";
+        Click("导入");
+        check(editor.CrosshairDraft == draft && live == draft, "bad import leaves preview unchanged");
+        Click("导出并复制");
+        check(clipboard == Static && code.Text == Static, "copy the static code from the unsaved draft");
+        var color = controls.OfType<TextBox>().Single(b => AutomationProperties.GetName(b) == "主体颜色十六进制值");
+        color.Text = "#ABCDEF";
+        check(code.Text.Length == 0, "editing clears the obsolete exported code");
+        editor.CopyCrosshairCode = _ => throw new System.Runtime.InteropServices.ExternalException();
+        Click("导出并复制");
+        check(CrosshairCode.Import(code.Text, 1080)?.Color == "#ABCDEF" && code.SelectedText == code.Text,
+            "clipboard failure leaves the edited code selected for manual copy");
+        Click("保存设置");
+        check(settings.Crosshair == live && settings.Crosshair.Cs2 != null, "save imported appearance and calibration");
         Click("恢复默认准心");
         check(live == new CrosshairAppearance(), "full reset restores appearance and position");
         editor.Close();

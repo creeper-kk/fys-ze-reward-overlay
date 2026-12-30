@@ -24,6 +24,7 @@ public sealed class GsiListener : IDisposable
     internal event Action? MapChanged;
     internal event Action? PlayerChanged;
     internal event Action<bool, bool>? CombatStatsChanged;
+    internal event Action<GameFrame>? FrameReceived;
     internal enum ConnectionState { Waiting, Receiving, TimedOut }
     internal ConnectionState State
     {
@@ -126,22 +127,27 @@ public sealed class GsiListener : IDisposable
         if (IsExpired(update)) return BroadcastReader.Invalid("CS2 GSI 推送已超时");
         if (update.Map.Length == 0) return BroadcastReader.Invalid("CS2 GSI 当前未提供地图名称");
 
-        var game = new Broadcast(update.Map, "", null, "", "")
-            { ServerNumber = update.ServerNumber, Kills = update.Kills, RoundDamage = update.RoundDamage };
+        return ResolveBroadcast(update.Map, update.ServerNumber, update.CtScore, broadcastPath)
+            with { Kills = update.Kills, RoundDamage = update.RoundDamage };
+    }
+
+    internal static Broadcast ResolveBroadcast(string map, int? server, int? ctScore, string broadcastPath)
+    {
+        var game = new Broadcast(map, "", null, "", "") { ServerNumber = server };
         if (!game.IsZe) return game;
         if (broadcastPath.Length > 0)
         {
             var broadcast = BroadcastReader.Read(broadcastPath);
-            if (game.Map == broadcast.Map && (update.ServerNumber is null ||
-                broadcast.ServerNumber is null || update.ServerNumber == broadcast.ServerNumber))
+            if (game.Map == broadcast.Map && (server is null ||
+                broadcast.ServerNumber is null || server == broadcast.ServerNumber))
             {
                 if (broadcast.Stage.HasValue)
-                    return broadcast with { ServerNumber = update.ServerNumber, Kills = update.Kills, RoundDamage = update.RoundDamage };
-                game = game with { Title = broadcast.Title, StageText = broadcast.StageText };
+                    return broadcast with { ServerNumber = server };
+                game = game with { Title = broadcast.Title, StageText = broadcast.StageText, PlayerCount = broadcast.PlayerCount };
             }
         }
         game = game with { IsGsiStageFallback = true };
-        return update.CtScore is int score
+        return ctScore is int score
             ? game with { Stage = score + 1, CtScore = score }
             : game with { Error = game.StageText.Length > 0
                 ? "无法识别关卡：" + game.StageText + "。等待 GSI 提供 CT 比分"
@@ -234,6 +240,15 @@ public sealed class GsiListener : IDisposable
             var snapshot = playerStats?.Read(root, name, local);
             var update = new MapUpdate(name, server, ctScore, kills, roundDamage, snapshot, clock.GetTimestamp());
             Volatile.Write(ref latest, update);
+            if (FrameReceived is { } receive)
+            {
+                root.TryGetProperty("round", out var round);
+                root.TryGetProperty("provider", out var provider);
+                receive(new GameFrame(name, server, scopeChanged, update.ReceivedAt, clock.GetLocalNow(),
+                    ReadText(map, "phase"), ReadStat(root, "map", "round"), ReadText(round, "phase"),
+                    ReadText(round, "win_team"), SteamId(provider) ?? SteamId(player), local ? ReadText(player, "team") : null,
+                    local ? ReadStat(player, "state", "health") : null, kills, roundDamage, ctScore));
+            }
             if (scopeChanged) MapChanged?.Invoke();
             else if (snapshot is not null) PlayerChanged?.Invoke();
             bool killsChanged = previous?.Kills != kills || (kills.HasValue && scopeChanged);
@@ -245,6 +260,10 @@ public sealed class GsiListener : IDisposable
     }
 
     public void Dispose() => listener.Close();
+
+    private static string? ReadText(JsonElement node, string key) =>
+        node.ValueKind == JsonValueKind.Object && node.TryGetProperty(key, out var value) &&
+        value.ValueKind == JsonValueKind.String ? value.GetString() : null;
 
     private sealed record MapUpdate(string Map, int? ServerNumber, int? CtScore, int? Kills, int? RoundDamage,
         PlayerSnapshot? Player, long ReceivedAt);

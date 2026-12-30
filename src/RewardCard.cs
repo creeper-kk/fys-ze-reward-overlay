@@ -32,11 +32,14 @@ internal sealed class RewardCard
     private readonly TextBlock source = OverlayTypography.CreateText(OverlayField.Source, "");
     private readonly TextBlock hint = OverlayTypography.CreateText(OverlayField.HotkeyHint, "");
     private readonly List<(OverlayField Field, TextBlock Text, OverlayTextStyle Default)> styledText = new();
-    private static readonly OverlayField[] RewardFields = { OverlayField.RankPasses, OverlayField.RankDamage, OverlayField.EconPasses, OverlayField.EconDamage };
-    private static readonly string[] RewardLabels = { "通关云点", "云点转化比", "通关龙晶", "龙晶转化比" };
+    private static readonly OverlayField[] RewardFields = { OverlayField.RankPasses, OverlayField.RankDamage,
+        OverlayField.EconPasses, OverlayField.EconDamage, OverlayField.RoundTime, OverlayField.RankIntern,
+        OverlayField.EconIntern, OverlayField.MapPoints, OverlayField.PlayerCount };
+    private static readonly string[] RewardLabels = { "通关云点", "云点转化比", "通关龙晶", "龙晶转化比",
+        "回合用时", "云点低保", "龙晶低保", "换图云点", "服务器人数" };
     private static readonly OverlayTextStyle RewardLabelStyle = new(32, "#AEAEAE", 400);
-    private readonly TextBlock[] values = new TextBlock[4];
-    private readonly Grid[] fieldRows = new Grid[4];
+    private readonly TextBlock[] values = new TextBlock[RewardFields.Length];
+    private readonly Grid[] fieldRows = new Grid[RewardFields.Length];
     private readonly Grid rankProgress = CreateProgressBar();
     private readonly Grid econProgress = CreateProgressBar();
     private DamageProgress? lastRankProgress;
@@ -54,7 +57,8 @@ internal sealed class RewardCard
 
     internal FrameworkElement Element => card;
     internal static DisplayInfo Sample { get; } = new(true, "ze_ffxii_westersand_v7_t", "最终幻想 XII · 西沙", 4,
-        new(18, 20000, 12, 24000), "演示数据 · 非当前游戏", "伤害转化比 = 伤害 : 1 点货币") { Kills = 20, RoundDamage = 23500 };
+        new(18, 20000, 12, 24000, 0.6m, 0.5m), "演示数据 · 非当前游戏", "伤害转化比 = 伤害 : 1 点货币")
+        { Kills = 20, RoundDamage = 23500, Estimate = new(635, false, 42), PlayerCount = 56 };
 
     internal RewardCard(Action openSettings, Action toggleLock, Action selectBroadcastFile)
     {
@@ -187,10 +191,19 @@ internal sealed class RewardCard
                 : DamageProgress.Calculate(info.Kills, ratio);
             var rank = Progress(reward.RankDamage);
             var econ = Progress(reward.EconDamage);
-            SetPassReward(values[0], rankProgress, reward.GetRankPasses(settings.IsSvip, rank?.Bonus ?? 0), rank, lastRankProgress);
+            bool belowMinimum = info.PlayerCount < GameStatistics.RequiredPlayers;
+            SetPassReward(values[0], rankProgress, belowMinimum ? 0 : reward.GetRankPasses(settings.IsSvip, rank?.Bonus ?? 0),
+                belowMinimum ? null : rank, lastRankProgress);
             values[1].Text = DisplayInfo.Ratio(reward.RankDamage);
             SetPassReward(values[2], econProgress, reward.EconPasses, econ, lastEconProgress);
             values[3].Text = DisplayInfo.Ratio(reward.EconDamage);
+            var estimate = info.Estimate;
+            values[4].Text = estimate?.TimeText ?? "—";
+            bool noMinimum = belowMinimum || estimate?.MinimumAwarded == false;
+            values[5].Text = noMinimum ? "0" : estimate?.Minimum(reward.RankIntern)?.ToString() ?? "—";
+            values[6].Text = noMinimum ? "0" : estimate?.Minimum(reward.EconIntern)?.ToString() ?? "—";
+            values[7].Text = estimate?.MapPoints.ToString() ?? "—";
+            values[8].Text = info.PlayerCount is int n ? belowMinimum ? $"{n} 人 · 不足" : $"{n} 人" : "未确认";
             lastRankProgress = rank;
             lastEconProgress = econ;
         }

@@ -31,7 +31,12 @@ public enum OverlayField
     SelectFileButton = 16384,
     KzDifficulty = 32768,
     KzMode = 65536,
-    All = 2047 | KzDifficulty | KzMode
+    RoundTime = 131072,
+    RankIntern = 262144,
+    EconIntern = 524288,
+    MapPoints = 1048576,
+    PlayerCount = 2097152,
+    All = 2047 | KzDifficulty | KzMode | RoundTime | RankIntern | EconIntern | MapPoints | PlayerCount
 }
 
 public static class OverlayOptions
@@ -42,6 +47,8 @@ public static class OverlayOptions
         (OverlayField.MapName, "地图英文名"), (OverlayField.Stage, "当前关卡"),
         (OverlayField.RankPasses, "通关云点"), (OverlayField.RankDamage, "云点伤害转化比"),
         (OverlayField.EconPasses, "通关龙晶"), (OverlayField.EconDamage, "龙晶伤害转化比"),
+        (OverlayField.PlayerCount, "服务器人数"), (OverlayField.RoundTime, "回合用时"), (OverlayField.RankIntern, "云点低保"),
+        (OverlayField.EconIntern, "龙晶低保"), (OverlayField.MapPoints, "换图结算云点"),
         (OverlayField.KzDifficulty, "地图难度"), (OverlayField.KzMode, "模式"),
         (OverlayField.Source, "数据来源 / 缓存状态"), (OverlayField.HotkeyHint, "底部快捷键提示"),
         (OverlayField.ErrorDetail, "无法获取信息的详细原因")
