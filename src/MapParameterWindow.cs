@@ -228,7 +228,7 @@ internal sealed class MapParameterWindow : Window
         var panel = new StackPanel();
         var header = new DockPanel();
         if (style.Shows(ParameterField.Heading))
-            header.Children.Add(Styled(ParameterText.Heading, "ZE   /   地图参数"));
+            header.Children.Add(Styled(ParameterText.Heading, "ZE   |   地图参数"));
         if (style.Shows(ParameterField.Source))
         {
             var source = Styled(ParameterText.Note, result.Status);

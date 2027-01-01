@@ -19,8 +19,21 @@ public enum ParameterField
     CloseHint = 1 << 20, All = (1 << 21) - 1
 }
 
-internal sealed record ParameterItem(ParameterField Field, string Label, Func<MapParameters, string?> Format)
+internal sealed record ParameterItem(ParameterField Field, string Label, Func<MapParameters, string?> GetValue)
 {
+    internal string? Format(MapParameters parameters)
+    {
+        var raw = GetValue(parameters);
+        if (!decimal.TryParse(raw, NumberStyles.AllowDecimalPoint, CultureInfo.InvariantCulture, out var value))
+            return raw;
+
+        // Only shorten floating-point noise near a simple decimal. Keep intentional trailing zeros.
+        var rounded = decimal.Round(value, 6);
+        return rounded != value && Math.Abs(value - rounded) <= value * 0.000000000000001m
+            ? rounded.ToString("0.######", CultureInfo.InvariantCulture)
+            : raw;
+    }
+
     internal static readonly ParameterItem[] Basic =
     [
         new(ParameterField.Knockback, "全局击退", p => p.Knockback),

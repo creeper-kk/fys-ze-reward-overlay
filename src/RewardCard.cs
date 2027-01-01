@@ -21,7 +21,7 @@ internal sealed class RewardCard
         BorderBrush = Brush("#A4ED86"), BorderThickness = new Thickness(1),
         CornerRadius = new CornerRadius(9), IsHitTestVisible = false
     };
-    private readonly TextBlock heading = OverlayTypography.CreateText(OverlayField.Heading, "ZE  /  通关奖励");
+    private readonly TextBlock heading = OverlayTypography.CreateText(OverlayField.Heading, "ZE  |  通关奖励");
     private readonly TextBlock title = OverlayTypography.CreateText(OverlayField.MapTitle, "等待地图信息");
     private readonly TextBlock map = OverlayTypography.CreateText(OverlayField.MapName, "");
     private readonly TextBlock stage = OverlayTypography.CreateText(OverlayField.Stage, "");
@@ -213,7 +213,7 @@ internal sealed class RewardCard
         source.Text = info.Available ? info.Source : "等待有效的 ZE 地图与关卡";
         if (!demo && settings.MapSource == MapSource.Gsi)
             source.Text = info.Available
-                ? (info.StageInferred ? "GSI 比分推断  /  " : "地图 · CS2 GSI  /  ") + info.Source
+                ? (info.StageInferred ? "GSI 比分推断  |  " : "地图 · CS2 GSI  |  ") + info.Source
                 : "地图来源 · CS2 GSI";
         ApplySourceColor();
         source.ToolTip = info.Detail;
@@ -225,7 +225,7 @@ internal sealed class RewardCard
         kzDifficulty.Text = "难度 ";
         if (info.DifficultyStatus.Length > 0) kzDifficulty.Inlines.Add(info.DifficultyStatus);
         if (info.VnlTier is int vnl) AddTier(vnl, KzMode.Vnl);
-        if (info.VnlTier.HasValue && info.CkzTier.HasValue) kzDifficulty.Inlines.Add(" / ");
+        if (info.VnlTier.HasValue && info.CkzTier.HasValue) kzDifficulty.Inlines.Add(" | ");
         if (info.CkzTier is int ckz) AddTier(ckz, KzMode.Ckz);
         string mode = KzTypography.ModeName(info.Mode);
         kzMode.Text = "";
@@ -306,7 +306,7 @@ internal sealed class RewardCard
         }
         bool needsMoveHandle = allHidden && !settings.Locked;
         string game = kz ? "KZ" : "ZE";
-        heading.Text = game + (needsMoveHandle ? "  /  拖动模式" : kz ? "  /  地图信息" : "  /  通关奖励");
+        heading.Text = game + (needsMoveHandle ? "  |  拖动模式" : kz ? "  |  地图信息" : "  |  通关奖励");
         top.Visibility = Show(!settings.Hides(OverlayField.Heading) || needsMoveHandle);
         selectFileItem.Visibility = Show(inputUnavailable && !settings.Locked);
         ApplyRowSpacing(content);

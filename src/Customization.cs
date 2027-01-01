@@ -50,7 +50,7 @@ public static class OverlayOptions
         (OverlayField.PlayerCount, "服务器人数"), (OverlayField.RoundTime, "回合用时"), (OverlayField.RankIntern, "云点低保"),
         (OverlayField.EconIntern, "龙晶低保"), (OverlayField.MapPoints, "换图结算云点"),
         (OverlayField.KzDifficulty, "地图难度"), (OverlayField.KzMode, "模式"),
-        (OverlayField.Source, "数据来源 / 缓存状态"), (OverlayField.HotkeyHint, "底部快捷键提示"),
+        (OverlayField.Source, "数据来源 | 缓存状态"), (OverlayField.HotkeyHint, "底部快捷键提示"),
         (OverlayField.ErrorDetail, "无法获取信息的详细原因")
     };
 
@@ -62,7 +62,7 @@ public static class OverlayOptions
     {
         milliseconds = 600; minutes = 10; error = "";
         if (!double.TryParse(pollSeconds, NumberStyles.Float, CultureInfo.CurrentCulture, out var seconds) || !double.IsFinite(seconds) || seconds < 0.2 || seconds > 60)
-        { error = "地图 / 关卡读取间隔请输入 0.2～60 秒。"; return false; }
+        { error = "地图 | 关卡读取间隔请输入 0.2～60 秒。"; return false; }
         if (!int.TryParse(rewardMinutes, out minutes) || minutes < 1 || minutes > Settings.MaxRewardRefreshMinutes)
         { error = $"奖励联网更新间隔请输入 1～{Settings.MaxRewardRefreshMinutes} 的整数分钟。"; return false; }
         milliseconds = (int)Math.Round(seconds * 1000);

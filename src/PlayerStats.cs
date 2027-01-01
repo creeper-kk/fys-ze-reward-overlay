@@ -34,7 +34,7 @@ internal record PlayerItem(PlayerField Field, string Label, string Example, bool
             new(RoundHeadshots, "回合爆头击杀", "1"), new(RoundRate, "回合爆头率", "50%")
         ]),
         ("比赛信息", [
-            new(Map, "地图", "de_mirage", true), new(Scoreboard, "比分 CT / T", "9 / 7", true),
+            new(Map, "地图", "de_mirage", true), new(Scoreboard, "比分 CT | T", "9 | 7", true),
             new(Mode, "模式", "竞技"), new(MatchPhase, "比赛阶段", "进行中"), new(Round, "回合", "17"),
             new(RoundPhase, "回合阶段", "进行中"), new(Bomb, "炸弹状态", "已安放"), new(Winner, "回合胜方", "CT")
         ]),
@@ -116,7 +116,7 @@ internal sealed class PlayerStats
         Add(Bomb, Translate(Text(round, "bomb")));
         Add(Winner, Text(round, "win_team"));
         if (Number(Get(map, "team_ct"), "score") is int ct && Number(Get(map, "team_t"), "score") is int t)
-            Add(Scoreboard, $"{ct} / {t}");
+            Add(Scoreboard, $"{ct} | {t}");
 
         var player = local ? Get(root, "player") : default;
         var id = Text(player, "steamid");

@@ -138,7 +138,7 @@ using (var offline = new MapParameterRepository(new HttpClient(new FakeHandler {
 }
 Check(ParameterItem.Basic.Single(x => x.Field == ParameterField.FallDamage).Label == "摔伤(地图可能有修改)",
     "the fall damage label warns that the map may override the configured value");
-foreach (string literal in new[] { "1", "1.0", "1.00", "0.9000000000000001" })
+foreach (string literal in new[] { "1", "1.0", "1.00", "0.123456789", "0.9000000000000000", "0.0000000000000001" })
 {
     var rawMap = MapParameters.Parse($"ze_knockback_scale \"{literal}\"\nsv_falldamage_scale 0.0\nze_skill_faster_speed 1.40")!;
     Check(ParameterItem.Basic.Single(x => x.Field == ParameterField.Knockback).Format(rawMap) == literal &&
@@ -146,6 +146,11 @@ foreach (string literal in new[] { "1", "1.0", "1.00", "0.9000000000000001" })
         ParameterItem.Skills.Single(x => x.Field == ParameterField.Faster).Format(rawMap) == "1.40",
         "preserve literal configuration numbers including trailing zeros: " + literal);
 }
+var noisyMap = MapParameters.Parse("ze_knockback_scale 0.9000000000000001\nze_skill_faster_speed 1.3999999999999999")!;
+Check(noisyMap.Knockback == "0.9000000000000001" &&
+    ParameterItem.Basic.Single(x => x.Field == ParameterField.Knockback).Format(noisyMap) == "0.9" &&
+    ParameterItem.Skills.Single(x => x.Field == ParameterField.Faster).Format(noisyMap) == "1.4",
+    "hide floating-point noise in basic and skill values without changing the configuration");
 var session = new MapParameterSession();
 session.Update(extreme, false);
 Check(!session.Visible, "disabled preference leaves the map window hidden");
@@ -339,12 +344,12 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
     Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
         "the final KZ release supersedes the preview build");
-    Check(ReleaseCheck.LocalVersion == "1.4.3.1" &&
-        ReleaseCheck.TryCompare("v1.4.3.1", "1.4.2.2", out int updateOrder) && updateOrder > 0 &&
-        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.3.1" } bundledUpdate &&
-        bundledUpdate.Notes.Contains("CS2 准心代码") && bundledUpdate.Notes.Contains("统计信息") &&
-        ReleaseCheck.GetBundledRelease("1.4.2.2") is null,
-        "the statistics and crosshair release supersedes the packaging fix and ships its own offline notes");
+    Check(ReleaseCheck.LocalVersion == "1.4.3.2" &&
+        ReleaseCheck.TryCompare("v1.4.3.2", "1.4.3.1", out int updateOrder) && updateOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.3.2" } bundledUpdate &&
+        bundledUpdate.Notes.Contains("浮点") && bundledUpdate.Notes.Contains("分隔符") &&
+        ReleaseCheck.GetBundledRelease("1.4.3.1") is null,
+        "the formatting release supersedes the statistics release and ships its own offline notes");
     var localNotes = ReleaseCheck.WithInstalledNotes(ReleaseCheck.LocalVersion, null)!;
     var onlineNotes = ReleaseCheck.WithInstalledNotes(ReleaseCheck.LocalVersion, localNotes with { Notes = "线上说明" })!;
     Check(localNotes.Notes.StartsWith("使用 ZE 统计前") && onlineNotes.Notes.Contains("启用 CS2 GSI") &&
@@ -795,7 +800,7 @@ try
         var player = gsi.OverlayMap!.Player!;
         Check(player[PlayerField.Kills] == "6" && player[PlayerField.Deaths] == "3" && player[PlayerField.Assists] == "3" &&
             player[PlayerField.KD] == "2.00" && player[PlayerField.KDA] == "3.00" && player[PlayerField.HeadshotRate] == "50%" &&
-            player[PlayerField.Scoreboard] == "3 / 1" && player[PlayerField.Bomb] == "已安放", "match stats and observed headshot rate");
+            player[PlayerField.Scoreboard] == "3 | 1" && player[PlayerField.Bomb] == "已安放", "match stats and observed headshot rate");
         Check(player[PlayerField.Health] == "90" && player[PlayerField.Armor] == "0" && player[PlayerField.Helmet] == "无" &&
             player[PlayerField.Weapon] == "AK47" && player[PlayerField.Clip] == "20" && player[PlayerField.DefuseKit] == "—",
             "current weapon and player state distinguish unavailable readings from false and zero");

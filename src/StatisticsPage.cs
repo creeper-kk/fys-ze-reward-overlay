@@ -139,7 +139,7 @@ public sealed partial class SettingsWindow
             {
                 Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
                 Margin = new Thickness(0, 8, 0, 0),
-                Children = { previous, next, Text($"{resultPage + 1} / {pageCount}", 12, "#B3B6C0") }
+                Children = { previous, next, Text($"{resultPage + 1} | {pageCount}", 12, "#B3B6C0") }
             });
         }
         Note(detailsTable, "16k 表示估算伤害 16,000。* 表示比分推断的关卡，≥ 表示中途开始计时。鼠标悬停在记录上可查看未计入的原因。");

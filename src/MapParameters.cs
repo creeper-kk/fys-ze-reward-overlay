@@ -37,7 +37,7 @@ internal sealed record MapParameters(
     private static MapParameters? FromValues(Dictionary<string, string> values)
     {
         bool hasNumber = false;
-        // Validate the token without changing precision or trailing zeros in the displayed value.
+        // Keep the original token for calculations. ParameterItem handles display formatting.
         string? Number(string key)
         {
             var raw = values.GetValueOrDefault(key);

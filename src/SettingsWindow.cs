@@ -301,7 +301,7 @@ public sealed partial class SettingsWindow : Window
         AutomationProperties.SetName(roundDamageStatus, "当前回合原生伤害");
         panel.Children.Add(roundDamageStatus);
         Label(panel, "数据更新频率");
-        AddNumber(panel, "地图 / 关卡读取", pollSeconds, "秒（0.2～60）");
+        AddNumber(panel, "地图 | 关卡读取", pollSeconds, "秒（0.2～60）");
         AddNumber(panel, "奖励联网更新", rewardMinutes, $"分钟（1～{Settings.MaxRewardRefreshMinutes}）");
         Note(panel, "读取间隔越短，切图和关卡变化显示越快。奖励更新间隔控制联网查询频率；断网后每 30 秒重试。");
         panel.Children.Add(Button("立即更新奖励", () => { refresh(); SetError("已请求更新奖励。"); }, false));
@@ -332,7 +332,7 @@ public sealed partial class SettingsWindow : Window
         AddSlider(panel, "背景不透明度", opacity, "0% 为全透明，文字保持清晰");
         AddSlider(panel, "整体缩放", scale, "缩放悬浮窗和所有文字");
         var positionActions = new WrapPanel { Margin = new Thickness(0, 2, 0, 12) };
-        if (toggleMove is not null) positionActions.Children.Add(Button("拖动 / 锁定悬浮窗", toggleMove, false));
+        if (toggleMove is not null) positionActions.Children.Add(Button("拖动 | 锁定悬浮窗", toggleMove, false));
         positionActions.Children.Add(Button("恢复悬浮窗位置", reset, false));
         panel.Children.Add(positionActions);
         AddFontPicker(panel, fonts);
@@ -410,7 +410,7 @@ public sealed partial class SettingsWindow : Window
         var tip = OverlayWindow.Text("点击输入框后按单键或组合键。单键会在整个桌面生效，建议避开常用输入键。", 11, "#A1A1AA");
         tip.TextWrapping = TextWrapping.Wrap;
         tip.Margin = new Thickness(0, 0, 0, 9); panel.Children.Add(tip);
-        string[] labels = { "显示 / 隐藏奖励与 KZ", "拖动 / 锁定奖励与 KZ", "打开设置", "显示 / 关闭地图参数", "拖动 / 锁定地图参数", "显示 / 隐藏屏幕准心", "提高推断关卡", "降低推断关卡" };
+        string[] labels = { "显示 | 隐藏奖励与 KZ", "拖动 | 锁定奖励与 KZ", "打开设置", "显示 | 关闭地图参数", "拖动 | 锁定地图参数", "显示 | 隐藏屏幕准心", "提高推断关卡", "降低推断关卡" };
         for (int i = 0; i < shortcuts.Length; i++)
         {
             var row = new Grid { Margin = new Thickness(0, 0, 0, 9) };
@@ -431,7 +431,7 @@ public sealed partial class SettingsWindow : Window
             shortcuts[i] = box;
             Grid.SetColumn(box, 1); row.Children.Add(box); panel.Children.Add(row);
         }
-        var shortcutNote = OverlayWindow.Text("支持小键盘、方向键、标点、功能键等，可搭配 Ctrl / Alt / Shift / Win。系统保留键（如 F12）不可用。关卡快捷键仅用于 GSI 比分推断。", 11, "#A1A1AA");
+        var shortcutNote = OverlayWindow.Text("支持小键盘、方向键、标点、功能键等，可搭配 Ctrl | Alt | Shift | Win。系统保留键（如 F12）不可用。关卡快捷键仅用于 GSI 比分推断。", 11, "#A1A1AA");
         shortcutNote.TextWrapping = TextWrapping.Wrap;
         shortcutNote.Margin = new Thickness(0, 1, 0, 15); panel.Children.Add(shortcutNote);
         Label(panel, "地图参数");
@@ -927,6 +927,7 @@ public sealed partial class SettingsWindow : Window
         title.Margin = new Thickness(0, 16, 0, 8);
         (string Version, string Summary)[] releases =
         [
+            ("1.4.3.2", "修复地图参数浮点尾差，统一悬浮窗、比分、统计分页和设置中的分隔符为 |。"),
             ("1.4.3.1", "新增 ZE 回合计时、低保预估、换图云点汇总和近 7 天统计，支持查看 ZE 回合明细与魔兽混战击杀。屏幕准心支持导入 CS2 和旧版 CSGO- 代码，导出时自动复制新版静态准心代码。"),
             ("1.4.2.2", "修复旧版更新器提示「Windows x64 更新包缺少文件或格式无效」的问题。"),
             ("1.4.2.1", "修复准心偏移，新增准心位置校准，统一界面圆角。"),
