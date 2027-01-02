@@ -12,49 +12,84 @@ public sealed partial class SettingsWindow
     private int statisticsPageIndex;
     private int statsRevision = -1;
     private DateOnly statsDate;
-    private readonly TextBlock pointsTotal = Text("0", 28, "#55ADFF", true);
-    private readonly TextBlock clearsTotal = Text("0", 28, "#EBEDF1", true);
-    private readonly TextBlock killsTotal = Text("0", 28, "#A4ED86", true);
+    private readonly TextBlock pointsTotal = Text("0", 24, "#55ADFF", true);
+    private readonly TextBlock clearsTotal = Text("0", 24, "#EBEDF1", true);
+    private readonly TextBlock killsTotal = Text("0", 24, "#A4ED86", true);
     private readonly TextBlock settlement = Text("暂无换图记录", 13, "#C7CBD2");
     private readonly TextBlock statsWarning = Text("", 12, "#FFCA73");
-    private readonly TextBlock[,] cells = new TextBlock[7, 6];
+    private readonly TextBlock passTotal = Text("0", 24, "#EBEDF1", true);
+    private readonly TextBlock minimumTotal = Text("0", 24, "#EBEDF1", true);
+    private readonly TextBlock rangeCaption = Text("", 13, "#C4C6CF");
+    private readonly Grid calendar = new() { Height = 143, Margin = new Thickness(0, 4, 0, 4) };
+    private readonly StackPanel pager = new() { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
     private readonly StackPanel detailsTable = new();
     private readonly StackPanel dailyTable = new();
+    private Button rangeButton = null!;
+    private DateTime statsNow;
     private RadioButton showRounds = null!;
-    private ZeResult[] results = [];
-    private int resultPage;
+    private DayStats[] history = [], selectedDays = [];
+    private ZeResult[] recent = [], results = [];
+    private StatsRange filter = new(GameStatistics.SummaryDays);
+    private DateOnly? anchor, endpoint;
+    private int resultPage, dailyPage;
+    private string statsError = "";
+    private static readonly string[] HeatColors = ["#161D24", "#0C4657", "#0C7490", "#39AAC4", "#ADDCE6"];
 
     private void AddStatisticsPage()
     {
         statisticsPageIndex = pages.Count;
         var panel = AddPage("统计信息", "\uE9D2");
-        var summaries = new UniformGrid { Columns = 3, Margin = new Thickness(-5, 0, -5, 18) };
+        var filters = new DockPanel { Margin = new Thickness(0, 0, 0, 8) };
+        rangeButton = Button("全部", OpenRangePicker, false);
+        filters.Children.Add(rangeButton);
+        rangeCaption.HorizontalAlignment = HorizontalAlignment.Right;
+        filters.Children.Add(rangeCaption);
+        panel.Children.Add(filters);
+
+        var card = new StackPanel();
+        panel.Children.Add(new Border
+        {
+            CornerRadius = new CornerRadius(9), Background = Brush("#202023"),
+            BorderBrush = Brush("#34363D"), BorderThickness = new Thickness(1),
+            Padding = new Thickness(16, 12, 16, 10), Margin = new Thickness(0, 0, 0, 16), Child = card
+        });
+        var summaries = new UniformGrid { Columns = 5 };
         void Summary(string label, TextBlock value)
         {
-            var stack = new StackPanel();
-            stack.Children.Add(Text(label, 13, "#C4C6CF"));
-            value.Margin = new Thickness(0, 5, 0, 0);
-            stack.Children.Add(value);
-            summaries.Children.Add(new Border
-            {
-                CornerRadius = new CornerRadius(8), Background = Brush("#202023"),
-                Padding = new Thickness(16, 12, 12, 12), Margin = new Thickness(5, 0, 5, 0), Child = stack
-            });
+            summaries.Children.Add(new StackPanel { Children = { Text(label, 13, "#C4C6CF"), value } });
         }
-        Summary("僵尸逃跑 · 预计云点", pointsTotal);
-        Summary("僵尸逃跑 · 计奖通关次数", clearsTotal);
-        Summary("魔兽混战 · 击杀", killsTotal);
-        Label(panel, "最近 7 天");
-        panel.Children.Add(summaries);
+        Summary("预计云点", pointsTotal);
+        Summary("通关云点", passTotal);
+        Summary("低保云点", minimumTotal);
+        Summary("计奖通关次数", clearsTotal);
+        Summary("魔兽混战击杀", killsTotal);
+        card.Children.Add(summaries);
+        card.Children.Add(new Border { Height = 1, Background = Brush("#37383E"), Margin = new Thickness(0, 10, 0, 10) });
+        var header = new DockPanel();
+        header.Children.Add(Text("云点热力图", 14, "#EBEDF1", true));
+        var hint = Text("近一年  ·  点击选日期，按住 Shift 连选，再次点击取消", 12, "#B3B6C0");
+        hint.HorizontalAlignment = HorizontalAlignment.Right;
+        header.Children.Add(hint);
+        card.Children.Add(header);
+        card.Children.Add(calendar);
+        var legend = new StackPanel { Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right };
+        legend.Children.Add(Text("少 ", 11, "#B3B6C0"));
+        foreach (string color in HeatColors)
+            legend.Children.Add(new Border { Background = Brush(color), Width = 11, Height = 11,
+                CornerRadius = new CornerRadius(2), Margin = new Thickness(2) });
+        legend.Children.Add(Text(" 多", 11, "#B3B6C0"));
+        card.Children.Add(legend);
+
         var showDaily = Option("每日统计", "StatisticsView");
-        showRounds = Option("ZE 回合明细", "StatisticsView");
-        panel.Children.Add(new WrapPanel { Children = { showDaily, showRounds }, Margin = new Thickness(0, 0, 0, 6) });
+        showRounds = Option("ZE 回合明细 · 近 14 天", "StatisticsView");
+        panel.Children.Add(new DockPanel { Children = { showDaily, showRounds, pager }, Margin = new Thickness(0, 0, 0, 6) });
         panel.Children.Add(dailyTable);
         panel.Children.Add(detailsTable);
         showDaily.Checked += (_, _) =>
         {
             dailyTable.Visibility = Visibility.Visible;
             detailsTable.Visibility = Visibility.Collapsed;
+            ShowDailyPage(0);
         };
         showRounds.Checked += (_, _) =>
         {
@@ -64,24 +99,6 @@ public sealed partial class SettingsWindow
         };
         showDaily.IsChecked = true;
 
-        string[] titles = ["日期", "通关次数", "通关云点", "低保云点", "云点合计", "魔兽击杀"];
-        for (int row = -1; row < 7; row++)
-        {
-            var line = new UniformGrid { Columns = titles.Length, Height = 36 };
-            for (int col = 0; col < titles.Length; col++)
-            {
-                var text = Text(row < 0 ? titles[col] : "0", row < 0 ? 12 : 14,
-                    row < 0 ? "#B3B6C0" : col == 4 ? "#55ADFF" : col == 5 ? "#A4ED86" : "#E5E6EB", row == 0);
-                text.TextAlignment = col == 0 ? TextAlignment.Left : TextAlignment.Right;
-                if (row >= 0) cells[row, col] = text;
-                line.Children.Add(text);
-            }
-            dailyTable.Children.Add(new Border
-            {
-                Child = line, Padding = new Thickness(14, 0, 14, 0),
-                Background = Brush(row < 0 ? "#28282B" : row % 2 == 0 ? "#1D1D20" : "#18181A")
-            });
-        }
         Label(panel, "最近一次 ZE 换图结算").Margin = new Thickness(0, 14, 0, 7);
         settlement.TextWrapping = TextWrapping.Wrap;
         panel.Children.Add(settlement);
@@ -89,7 +106,119 @@ public sealed partial class SettingsWindow
         statsWarning.Margin = new Thickness(0, 9, 0, 0);
         panel.Children.Add(statsWarning);
         Note(panel, "按本机日期统计，只记录工具运行期间的 GSI 数据。ze_ 结算时需由直播助手确认至少 24 人。CT 胜利且本人是存活的 CT 才计通关，僵尸胜利且本人在 T 阵营才计低保。中途加入从收到回合数据起计时。de_ 和 cs_ 只统计本人新增的击杀。");
-        FillStatistics(Enumerable.Range(0, 7).Select(i => new DayStats(DateOnly.FromDateTime(DateTime.Today.AddDays(-i)))).ToArray());
+    }
+
+    private void DrawCalendar()
+    {
+        calendar.Children.Clear();
+        calendar.ColumnDefinitions.Clear();
+        calendar.RowDefinitions.Clear();
+        calendar.ColumnDefinitions.Add(new ColumnDefinition { Width = new GridLength(34) });
+        for (int i = 0; i < 53; i++) calendar.ColumnDefinitions.Add(new ColumnDefinition());
+        for (int i = 0; i < 8; i++) calendar.RowDefinitions.Add(new RowDefinition());
+        void Place(UIElement item, int x, int y, int span = 1)
+        {
+            Grid.SetColumn(item, x);
+            Grid.SetColumnSpan(item, span);
+            Grid.SetRow(item, y);
+            calendar.Children.Add(item);
+        }
+        for (int i = 0; i < 4; i++) Place(Text("周" + "一三五日"[i], 11, "#B3B6C0"), 0, 1 + i * 2);
+        int offset = ((int)history[^1].Date.DayOfWeek + 6) % 7;
+        long max = history.Max(d => d.Points);
+        var colors = HeatColors.Select(Brush).ToArray();
+        var outline = Brush("#FF9138");
+        for (int i = 0; i < history.Length; i++)
+        {
+            int index = history.Length - i - 1;
+            var day = history[index];
+            var date = day.Date;
+            int x = (offset + i) / 7 + 1, y = (offset + i) % 7 + 1;
+            if (date.Day == 1 || (i == 0 && date.AddDays(20).Month == date.Month))
+            {
+                var month = Text($"{date.Month}月", 11, "#B3B6C0");
+                if (x > 51) month.HorizontalAlignment = HorizontalAlignment.Right;
+                Place(month, Math.Min(x, 51), 0, 3);
+            }
+            int level = day.Points <= 0 ? 0 : (int)Math.Ceiling(4 * Math.Sqrt((double)day.Points / max));
+            bool edge = date == anchor || date == endpoint;
+            var tile = new Border
+            {
+                Background = colors[level], CornerRadius = new CornerRadius(3), Margin = new Thickness(1.2),
+                BorderBrush = outline, BorderThickness = new Thickness(edge ? 2 : 0),
+                Opacity = anchor.HasValue && (date < selectedDays[^1].Date || date > selectedDays[0].Date) ? .42 : 1,
+                Cursor = System.Windows.Input.Cursors.Hand,
+            };
+            tile.ToolTip = "";
+            tile.ToolTipOpening += (_, _) =>
+            {
+                var current = history[index];
+                tile.ToolTip = $"{date:yyyy-MM-dd}   ·   {current.Points:N0} 云点\n通关 {current.Passes:N0}   低保 {current.Minimum:N0}\n计奖通关 {current.Clears:N0} 次   魔兽击杀 {current.Kills:N0}";
+            };
+            ToolTipService.SetInitialShowDelay(tile, 100);
+            tile.MouseLeftButtonDown += (_, e) =>
+            {
+                e.Handled = true;
+                SelectStatsDate(date, System.Windows.Input.Keyboard.Modifiers.HasFlag(System.Windows.Input.ModifierKeys.Shift));
+            };
+            Place(tile, x, y);
+        }
+    }
+
+    internal void SelectStatsDate(DateOnly date, bool extend)
+    {
+        if (anchor.HasValue && extend) endpoint = date;
+        else if (date == anchor || date == endpoint)
+        {
+            ApplyRange(filter);
+            return;
+        }
+        else anchor = endpoint = date;
+
+        RefreshStats(true);
+    }
+
+    private void ShowDailyPage(int index)
+    {
+        const int size = 7;
+        int pages = Math.Max(1, (selectedDays.Length + size - 1) / size);
+        dailyPage = Math.Clamp(index, 0, pages - 1);
+        dailyTable.Children.Clear();
+        void Row(bool header, int indexInPage, params string[] values)
+        {
+            var line = new UniformGrid { Columns = values.Length, Height = 32 };
+            for (int col = 0; col < values.Length; col++)
+            {
+                var text = Text(values[col], header ? 12 : 14,
+                    header ? "#B3B6C0" : col == 4 ? "#55ADFF" : col == 5 ? "#A4ED86" : "#E5E6EB");
+                text.TextAlignment = col == 0 ? TextAlignment.Left : TextAlignment.Right;
+                line.Children.Add(text);
+            }
+            dailyTable.Children.Add(new Border
+            {
+                Child = line, Padding = new Thickness(14, 0, 14, 0),
+                Background = Brush(header ? "#28282B" : indexInPage % 2 == 0 ? "#1D1D20" : "#18181A")
+            });
+        }
+        Row(true, 0, "日期", "通关次数", "通关云点", "低保云点", "云点合计", "魔兽击杀");
+        int row = 0;
+        foreach (var day in selectedDays.Skip(dailyPage * size).Take(size))
+            Row(false, row++, day.Date == statsDate ? $"{day.Date:MM/dd}  今天" : day.Date.ToString("yyyy-MM-dd"),
+                $"{day.Clears:N0}", $"{day.Passes:N0}", $"{day.Minimum:N0}", $"{day.Points:N0}", day.Kills < 0 ? "—" : $"{day.Kills:N0}");
+        ShowPager(dailyPage, pages, ShowDailyPage);
+    }
+
+    private void ShowPager(int page, int count, Action<int> select)
+    {
+        pager.Children.Clear();
+        if (count <= 1) return;
+        var previous = Button("上一页", () => select(page - 1), false);
+        var next = Button("下一页", () => select(page + 1), false);
+        previous.IsEnabled = page > 0;
+        next.IsEnabled = page + 1 < count;
+        pager.Children.Add(previous);
+        pager.Children.Add(next);
+        pager.Children.Add(Text($"{page + 1} | {count}", 12, "#B3B6C0"));
     }
 
     private void ShowRoundPage(int index)
@@ -128,20 +257,8 @@ public sealed partial class SettingsWindow
                 r.Stage.HasValue ? $"第{r.Stage}关{(r.Inferred ? "*" : "")}" : "—", r.Result,
                 r.DamageText, r.Players?.ToString() ?? "—", r.Duration, r.Points.ToString("N0"));
         }
-        if (results.Length == 0) Note(detailsTable, "暂无 ZE 回合记录。接收 GSI 后，回合结束时会自动记录。");
-        if (pageCount > 1)
-        {
-            var previous = Button("上一页", () => ShowRoundPage(resultPage - 1), false);
-            var next = Button("下一页", () => ShowRoundPage(resultPage + 1), false);
-            previous.IsEnabled = resultPage > 0;
-            next.IsEnabled = resultPage + 1 < pageCount;
-            detailsTable.Children.Add(new StackPanel
-            {
-                Orientation = Orientation.Horizontal, HorizontalAlignment = HorizontalAlignment.Right,
-                Margin = new Thickness(0, 8, 0, 0),
-                Children = { previous, next, Text($"{resultPage + 1} | {pageCount}", 12, "#B3B6C0") }
-            });
-        }
+        if (results.Length == 0) Note(detailsTable, "所选日期内没有可查看的记录。回合明细仅保留最近 14 天。");
+        ShowPager(resultPage, pageCount, ShowRoundPage);
         Note(detailsTable, "16k 表示估算伤害 16,000。* 表示比分推断的关卡，≥ 表示中途开始计时。鼠标悬停在记录上可查看未计入的原因。");
     }
 
@@ -153,35 +270,71 @@ public sealed partial class SettingsWindow
 
     internal void UpdateStatistics(GameStatistics statistics)
     {
-        if (statsRevision == statistics.Revision && statsDate == statistics.Today) return;
+        var now = StatsRange.Minute(statistics.Now);
+        if (statsRevision == statistics.Revision && statsDate == statistics.Today)
+        {
+            if (now == statsNow) return;
+            statsNow = now;
+            if (!anchor.HasValue && (filter.Follow || filter.Days == StatsRange.Rolling)) RefreshStats(false, false);
+            return;
+        }
+        statsNow = now;
         statsRevision = statistics.Revision;
         statsDate = statistics.Today;
-        var week = statistics.Week();
-        FillStatistics(week);
-        results = statistics.RecentRounds();
-        if (showRounds.IsChecked == true) ShowRoundPage(resultPage);
-        settlement.Text = statistics.LastMap is { } last && last.Date >= week[^1].Date
-            ? $"{last.Map}   ·   通关 {last.Passes:N0}   +   低保 {last.Minimum:N0}   =   预计 {last.Points:N0} 云点"
+        var updated = statistics.DailyHistory();
+        bool redraw = history.Length == 0 || history[0].Date != updated[0].Date ||
+            history.Where((day, i) => day.Points != updated[i].Points).Any();
+        history = updated;
+        recent = statistics.RecentRounds();
+        statsError = statistics.Error;
+        settlement.Text = statistics.LastMap is { } last
+            ? $"{last.Date:MM/dd}   {last.Map}   ·   通关 {last.Passes:N0}   +   低保 {last.Minimum:N0}   =   预计 {last.Points:N0} 云点"
             : "暂无换图记录";
-        int skipped = week.Sum(d => d.Unknown);
-        statsWarning.Text = (skipped > 0 ? $"有 {skipped} 回合未能确认人数或奖励，未计入合计。请在直播助手中勾选人数、地图、区服和关卡。" : "") + statistics.Error;
-        statsWarning.Visibility = statsWarning.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (filter.Validate(statsNow) != null) filter = new(GameStatistics.SummaryDays);
+        if (anchor < history[^1].Date || endpoint < history[^1].Date || anchor > statsDate || endpoint > statsDate)
+            ApplyRange(filter);
+        else RefreshStats(false, redraw);
     }
 
-    private void FillStatistics(DayStats[] week)
+    internal void ApplyRange(StatsRange range)
     {
-        pointsTotal.Text = week.Sum(d => d.Points).ToString("N0");
-        clearsTotal.Text = week.Sum(d => d.Clears).ToString("N0");
-        killsTotal.Text = week.Sum(d => d.Kills).ToString("N0");
-        for (int row = 0; row < week.Length; row++)
+        filter = range;
+        anchor = endpoint = null;
+        RefreshStats(true);
+    }
+
+    private void RefreshStats(bool reset, bool redraw = true)
+    {
+        if (history.Length == 0) return;
+        var (from, to) = filter.Resolve(statsNow);
+        if (anchor is { } a && endpoint is { } b)
         {
-            var day = week[row];
-            cells[row, 0].Text = day.Date.ToString("MM/dd") + (row == 0 ? "  今天" : "");
-            cells[row, 1].Text = day.Clears.ToString("N0");
-            cells[row, 2].Text = day.Passes.ToString("N0");
-            cells[row, 3].Text = day.Minimum.ToString("N0");
-            cells[row, 4].Text = day.Points.ToString("N0");
-            cells[row, 5].Text = day.Kills.ToString("N0");
+            from = (a < b ? a : b).ToDateTime(TimeOnly.MinValue);
+            to = (a > b ? a : b).ToDateTime(new TimeOnly(23, 59));
         }
+        var start = DateOnly.FromDateTime(from);
+        var end = DateOnly.FromDateTime(to);
+        string label = anchor.HasValue ? "自定义" : filter.Label;
+        rangeButton.Content = IconLabel(label + "   ⌄", "\uE787", true);
+        System.Windows.Automation.AutomationProperties.SetName(rangeButton, "时间筛选 " + label);
+        bool timed = from != from.Date || to.TimeOfDay != new TimeSpan(23, 59, 0);
+        rangeCaption.Text = timed ? $"{from:yyyy-MM-dd HH:mm} 至 {to:yyyy-MM-dd HH:mm}"
+            : start == end ? $"{start:yyyy-MM-dd}" : $"{start:yyyy-MM-dd} 至 {end:yyyy-MM-dd}";
+        results = recent.Where(r => r.Ended >= from && r.Ended < to.AddMinutes(1)).ToArray();
+        selectedDays = history.Where(d => d.Date >= start && d.Date <= end)
+            .Select(d => StatsRange.Slice(d, results, from, to)).ToArray();
+        pointsTotal.Text = selectedDays.Sum(d => d.Points).ToString("N0");
+        passTotal.Text = selectedDays.Sum(d => d.Passes).ToString("N0");
+        minimumTotal.Text = selectedDays.Sum(d => d.Minimum).ToString("N0");
+        clearsTotal.Text = selectedDays.Sum(d => d.Clears).ToString("N0");
+        bool missingKills = selectedDays.Any(d => d.Kills < 0);
+        killsTotal.ToolTip = missingKills ? "旧版仅记录整日击杀，无法按分钟统计" : null;
+        killsTotal.Text = missingKills ? "—" : selectedDays.Sum(d => d.Kills).ToString("N0");
+        int skipped = selectedDays.Sum(d => d.Unknown);
+        statsWarning.Text = (skipped > 0 ? $"有 {skipped} 回合未能确认人数或奖励，未计入合计。请在直播助手中勾选人数、地图、区服和关卡。" : "") + statsError;
+        statsWarning.Visibility = statsWarning.Text.Length > 0 ? Visibility.Visible : Visibility.Collapsed;
+        if (redraw) DrawCalendar();
+        if (showRounds.IsChecked == true) ShowRoundPage(reset ? 0 : resultPage);
+        else ShowDailyPage(reset ? 0 : dailyPage);
     }
 }

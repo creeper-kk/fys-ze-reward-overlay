@@ -344,12 +344,12 @@ try
     Check(await ReleaseCheck.GetInstalledAsync(repository, "1.2.5.2", releaseClient) is null, "unpublished versions have no online release notes");
     Check(ReleaseCheck.TryCompare("v1.3.0.1", "1.3.0.1a", out int kzReleaseOrder) && kzReleaseOrder > 0,
         "the final KZ release supersedes the preview build");
-    Check(ReleaseCheck.LocalVersion == "1.4.3.2" &&
-        ReleaseCheck.TryCompare("v1.4.3.2", "1.4.3.1", out int updateOrder) && updateOrder > 0 &&
-        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.3.2" } bundledUpdate &&
-        bundledUpdate.Notes.Contains("浮点") && bundledUpdate.Notes.Contains("分隔符") &&
-        ReleaseCheck.GetBundledRelease("1.4.3.1") is null,
-        "the formatting release supersedes the statistics release and ships its own offline notes");
+    Check(ReleaseCheck.LocalVersion == "1.4.3.3" &&
+        ReleaseCheck.TryCompare("v1.4.3.3", "1.4.3.2", out int updateOrder) && updateOrder > 0 &&
+        ReleaseCheck.GetBundledRelease(ReleaseCheck.LocalVersion) is { Tag: "v1.4.3.3" } bundledUpdate &&
+        bundledUpdate.Notes.TrimEnd().EndsWith("更新云点热力图, 优化了统计信息的界面") &&
+        ReleaseCheck.GetBundledRelease("1.4.3.2") is null,
+        "the heatmap release supersedes the formatting release and ships its own offline notes");
     var localNotes = ReleaseCheck.WithInstalledNotes(ReleaseCheck.LocalVersion, null)!;
     var onlineNotes = ReleaseCheck.WithInstalledNotes(ReleaseCheck.LocalVersion, localNotes with { Notes = "线上说明" })!;
     Check(localNotes.Notes.StartsWith("使用 ZE 统计前") && onlineNotes.Notes.Contains("启用 CS2 GSI") &&

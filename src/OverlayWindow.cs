@@ -113,6 +113,7 @@ public sealed class OverlayWindow : Window
             UpdateGsiStatus();
             UpdateKzMap();
             var live = gsi?.OverlayMap;
+            statistics.CheckDate();
             settingsWindow?.UpdateStatistics(statistics);
             if (!demo && lastDisplay is { Reward: not null } displayed) RenderWithEstimate(displayed);
             if (playerMode != (live?.Player is not null)) Tick();

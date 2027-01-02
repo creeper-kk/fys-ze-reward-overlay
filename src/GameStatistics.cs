@@ -18,7 +18,8 @@ internal sealed record RoundEstimate(int? Seconds, bool Partial, long MapPoints,
         ? (long)decimal.Floor(rate.Value * (s / 60)) : null;
 }
 
-internal sealed record DayStats(DateOnly Date, long Passes = 0, long Minimum = 0, long Kills = 0, int Clears = 0, int Unknown = 0)
+internal sealed record DayStats(DateOnly Date, long Passes = 0, long Minimum = 0, long Kills = 0, int Clears = 0, int Unknown = 0,
+    Dictionary<int, int>? KillMinutes = null)
 {
     internal long Points => Passes + Minimum;
 }
@@ -41,7 +42,13 @@ internal sealed class GameStatistics
 {
     internal const int RequiredPlayers = 24;
     private sealed record History(List<DayStats> Days, MapSettlement? LastMap, List<ZeResult>? Rounds);
-    private static readonly JsonSerializerOptions HistoryOptions = new() { IgnoreReadOnlyProperties = true };
+    private static readonly JsonSerializerOptions HistoryOptions = new()
+    {
+        IgnoreReadOnlyProperties = true,
+        DefaultIgnoreCondition = System.Text.Json.Serialization.JsonIgnoreCondition.WhenWritingDefault,
+        Encoder = System.Text.Encodings.Web.JavaScriptEncoder.Create(System.Text.Unicode.UnicodeRanges.BasicLatin,
+            System.Text.Unicode.UnicodeRanges.CjkUnifiedIdeographs)
+    };
     private readonly string path;
     private readonly TimeProvider clock;
     private readonly Dictionary<DateOnly, DayStats> days = new();
@@ -61,14 +68,27 @@ internal sealed class GameStatistics
     internal string Error { get; private set; } = "";
     internal int Revision { get; private set; }
     internal bool RoundStarted { get; private set; }
-    internal DateOnly Today => DateOnly.FromDateTime(clock.GetLocalNow().DateTime);
-    internal DayStats[] Week() => Enumerable.Range(0, 7).Select(i => Today.AddDays(-i))
-        .Select(date => days.GetValueOrDefault(date) ?? new DayStats(date)).ToArray();
-    internal ZeResult[] RecentRounds() => rounds.Where(r => InWeek(DateOnly.FromDateTime(r.Ended))).Reverse().ToArray();
+    internal DateTime Now => clock.GetLocalNow().DateTime;
+    internal DateOnly Today => DateOnly.FromDateTime(Now);
+    internal const int SummaryDays = 365, DetailDays = 14;
+    private DateOnly retentionDate;
+    internal DayStats[] DailyHistory()
+    {
+        var today = Today;
+        return Enumerable.Range(0, SummaryDays).Select(i => today.AddDays(-i))
+            .Select(date => days.GetValueOrDefault(date) ?? new DayStats(date)).ToArray();
+    }
+
+    internal ZeResult[] RecentRounds()
+    {
+        var today = Today;
+        return rounds.Where(r => Within(today, DateOnly.FromDateTime(r.Ended), DetailDays)).Reverse().ToArray();
+    }
 
     internal GameStatistics(string directory, TimeProvider? clock = null)
     {
         this.clock = clock ?? TimeProvider.System;
+        retentionDate = Today;
         path = Path.Combine(directory, "statistics.json");
         try
         {
@@ -76,11 +96,12 @@ internal sealed class GameStatistics
             var history = JsonSerializer.Deserialize<History>(File.ReadAllText(path));
             if (history?.Days is null) throw new JsonException();
             foreach (var day in history.Days)
-                if (day is not null && InWeek(day.Date) && day.Passes >= 0 && day.Minimum >= 0 && day.Kills >= 0)
+                if (day is not null && day.Passes >= 0 && day.Minimum >= 0 && day.Kills >= 0)
                     days[day.Date] = day;
-            if (history.LastMap is { } last && InWeek(last.Date)) LastMap = last;
+            LastMap = history.LastMap;
             if (history.Rounds != null)
-                rounds.AddRange(history.Rounds.Where(r => r != null && InWeek(DateOnly.FromDateTime(r.Ended))));
+                rounds.AddRange(history.Rounds.Where(r => r != null));
+            if (Prune(retentionDate)) Save();
         }
         catch (Exception ex) when (ex is IOException or UnauthorizedAccessException or JsonException)
         {
@@ -90,14 +111,42 @@ internal sealed class GameStatistics
     }
 
     private readonly bool readOnly;
-    private bool InWeek(DateOnly date) => Today.DayNumber - date.DayNumber is >= 0 and < 7;
+    private static bool Within(DateOnly today, DateOnly date, int limit) =>
+        date <= today && today.DayNumber - date.DayNumber < limit;
+
+    internal void CheckDate()
+    {
+        var today = Today;
+        if (today != retentionDate && Prune(today)) Save();
+    }
+
+    private bool Prune(DateOnly today)
+    {
+        retentionDate = today;
+        var expired = days.Keys.Where(d => !Within(today, d, SummaryDays)).ToArray();
+        foreach (var date in expired) days.Remove(date);
+        int trimmed = 0;
+        foreach (var day in days.Values)
+            if (day.KillMinutes != null && !Within(today, day.Date, DetailDays))
+            {
+                days[day.Date] = day with { KillMinutes = null };
+                trimmed++;
+            }
+        int removed = rounds.RemoveAll(r => !Within(today, DateOnly.FromDateTime(r.Ended), DetailDays));
+        if (LastMap is { } last && !Within(today, last.Date, DetailDays))
+        {
+            LastMap = null;
+            return true;
+        }
+        return expired.Length + removed + trimmed > 0;
+    }
+
     private void Save()
     {
         Revision++;
+        var today = Today;
+        if (today != retentionDate) Prune(today);
         if (readOnly) return;
-        foreach (var date in days.Keys.Where(d => !InWeek(d)).ToArray()) days.Remove(date);
-        rounds.RemoveAll(r => !InWeek(DateOnly.FromDateTime(r.Ended)));
-        if (LastMap is { } last && !InWeek(last.Date)) LastMap = null;
         try
         {
             AtomicFile.Write(path, JsonSerializer.Serialize(new History(days.Values.ToList(), LastMap, rounds), HistoryOptions));
@@ -183,7 +232,10 @@ internal sealed class GameStatistics
             {
                 if (lastKills is int previous && current > previous && !(frame.Round < round))
                 {
-                    days[date] = day with { Kills = day.Kills + current - previous };
+                    var minutes = day.KillMinutes ?? new Dictionary<int, int>();
+                    int minute = frame.LocalTime.Hour * 60 + frame.LocalTime.Minute;
+                    minutes[minute] = minutes.GetValueOrDefault(minute) + current - previous;
+                    days[date] = day with { Kills = day.Kills + current - previous, KillMinutes = minutes };
                     Save();
                 }
                 lastKills = current;

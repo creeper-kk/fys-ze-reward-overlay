@@ -1,9 +1,12 @@
+using System.Windows;
+using System.Windows.Controls;
 using FysZeRewardOverlay;
 
 internal static class StatisticsTests
 {
     internal static void Run(Action<bool, string> check, string directory)
     {
+        VerifyRanges(check);
         var clock = new FakeTimeProvider();
         var stats = new GameStatistics(directory, clock);
         var settings = new Settings { BroadcastPath = Path.Combine(directory, "stats-input.txt"), IsSvip = true };
@@ -27,7 +30,7 @@ internal static class StatisticsTests
             Push(end);
             Push(end);
         }
-        DayStats Today() => stats.Week()[0];
+        DayStats Today() => stats.DailyHistory()[0];
         Count("24 / 64");
         check(BroadcastReader.Read(settings.BroadcastPath).PlayerCount == 24 &&
             BroadcastReader.Parse("地图: ze_test\n人数: 90/64").PlayerCount is null &&
@@ -102,12 +105,28 @@ internal static class StatisticsTests
         check(stats.RecentRounds().Length == 12 && stats.RecentRounds()[^1].DamageText == "20k" &&
             !File.ReadAllText(Path.Combine(directory, "statistics.json")).Contains("local"),
             "round records survive restart without storing account identifiers");
-        check(Today().Kills == 9 && stats.LastMap == summary && stats.Week().Length == 7,
-            "weekly local totals and last map survive restart");
+        check(Today().KillMinutes?.Values.Sum() == 9, "minute kill buckets survive restart");
+        check(Today().Kills == 9 && stats.LastMap == summary && stats.DailyHistory().Length == 365,
+            "annual local totals and last map survive restart");
         clock.Advance(TimeSpan.FromDays(6));
-        check(stats.Week()[6].Points == 12 && Today().Points == 0, "local calendar week includes six days ago");
+        check(stats.DailyHistory()[6].Points == 12 && Today().Points == 0, "local calendar week includes six days ago");
         clock.Advance(TimeSpan.FromDays(1));
-        check(stats.Week().All(d => d.Points == 0 && d.Kills == 0) && stats.RecentRounds().Length == 0, "exclude results seven days old");
+        check(stats.DailyHistory()[7].Points == 12 && stats.RecentRounds().Length == 12, "retain the second week");
+        VerifyPage(stats, check);
+        clock.Advance(TimeSpan.FromDays(6));
+        stats = new GameStatistics(directory, clock);
+        check(stats.RecentRounds().Length == 12 && stats.LastMap == summary, "day fourteen includes details");
+        clock.Advance(TimeSpan.FromDays(1));
+        stats.CheckDate();
+        check(stats.RecentRounds().Length == 0 && stats.LastMap == null && stats.DailyHistory()[14] is { Kills: 9, KillMinutes: null } &&
+            !File.ReadAllText(Path.Combine(directory, "statistics.json")).Contains("ze_test"), "expire details on disk at midnight");
+        clock.Advance(TimeSpan.FromDays(350));
+        stats = new GameStatistics(directory, clock);
+        check(stats.DailyHistory()[364].Points == 12, "oldest retained day survives restart");
+        clock.Advance(TimeSpan.FromDays(1));
+        stats = new GameStatistics(directory, clock);
+        check(stats.DailyHistory().All(d => d.Points == 0 && d.Kills == 0) &&
+            File.ReadAllText(Path.Combine(directory, "statistics.json")).Contains("\"Days\":[]"), "expire annual totals on startup");
         Count("24/64");
         Start();
         clock.Advance(TimeSpan.FromSeconds(119));
@@ -129,8 +148,80 @@ internal static class StatisticsTests
         de = de with { Timestamp = clock.GetTimestamp(), LocalTime = clock.GetLocalNow() };
         broken.Observe(de, settings);
         broken.Observe(de with { Kills = 9 }, settings);
-        check(broken.Error.Length > 0 && broken.Week()[0].Kills == 2 &&
+        check(broken.Error.Length > 0 && broken.DailyHistory()[0].Kills == 2 &&
             File.ReadAllText(Path.Combine(directory, "statistics.json")) == "damaged",
             "an unreadable history is preserved while new results remain visible in memory");
+    }
+
+    private static void VerifyRanges(Action<bool, string> check)
+    {
+        var now = new DateTime(2027, 1, 2, 0, 2, 35);
+        var midnight = now.Date;
+        var (start, end) = new StatsRange(StatsRange.Rolling).Resolve(now);
+        check(start == midnight.AddDays(-1).AddMinutes(3) && end == midnight.AddMinutes(2),
+            "rolling range spans 1440 inclusive minute buckets across midnight");
+        var follow = new StatsRange(0, midnight, midnight, true);
+        check(follow.Resolve(now.AddMinutes(4)).End == end.AddMinutes(4), "follow advances the end minute");
+        check(new StatsRange(0, end, start).Validate(now) != null &&
+            new StatsRange(0, start.AddDays(-13), end).Validate(now) != null &&
+            new StatsRange(0, midnight.AddDays(-14), end).Validate(now) == null,
+            "validate order and restrict partial days to retained details");
+        var day = new DayStats(DateOnly.FromDateTime(now), 12, 3, 7, 1, 0, new() { [1] = 2, [3] = 5 });
+        var pass = new ZeResult(now, "ze_test", 1, false, "通关", null, 24, 100, false, 12, "");
+        ZeResult[] rounds = [pass, pass with { Ended = midnight, Result = "低保", Points = 3 },
+            pass with { Ended = midnight.AddMinutes(1), Points = 0, Reason = "人数未知" }];
+        check(StatsRange.Slice(day, rounds, midnight.AddMinutes(1), end) is
+            { Passes: 12, Minimum: 0, Clears: 1, Unknown: 1, Kills: 2 }, "include final minute and exclude earlier results");
+        check(StatsRange.Slice(day with { KillMinutes = null }, rounds, midnight, midnight) is
+            { Minimum: 3, Kills: -1 }, "old daily kills unavailable for partial day");
+        check(StatsRange.Slice(day, [], midnight, midnight.AddMinutes(1439)) == day,
+            "use full day totals without round details");
+    }
+
+    private static void VerifyPage(GameStatistics stats, Action<bool, string> check)
+    {
+        static IEnumerable<DependencyObject> Children(DependencyObject parent)
+        {
+            foreach (var child in LogicalTreeHelper.GetChildren(parent).OfType<DependencyObject>())
+            {
+                yield return child;
+                foreach (var item in Children(child)) yield return item;
+            }
+        }
+
+        Exception? failure = null;
+        var thread = new Thread(() =>
+        {
+            try
+            {
+                var editor = new SettingsWindow(Settings.CreateDefault, (_, _) => null, () => { }, () => { });
+                editor.UpdateStatistics(stats);
+                editor.PreviewRoundDetails();
+                var root = (FrameworkElement)editor.Content;
+                var size = new Size(930, 560);
+                root.Measure(size);
+                root.Arrange(new Rect(size));
+                root.UpdateLayout();
+                bool Has(string value) => Children(root).OfType<TextBlock>().Any(t => t.Text == value);
+                var tiles = Children(root).OfType<Border>().Where(b => b.Cursor == System.Windows.Input.Cursors.Hand).ToArray();
+                check(tiles.Length >= 365 && tiles.Count(b => b.ActualWidth > 5) >= 365 && Has("ze_test"),
+                    "annual heatmap and round details at minimum window width");
+                editor.ApplyRange(new StatsRange(7));
+                check(!Has("ze_test"), "week filter hides older rounds");
+                editor.SelectStatsDate(stats.Today.AddDays(-7), false);
+                check(Has("ze_test") && Has("12"), "day selection updates totals and rounds");
+                editor.SelectStatsDate(stats.Today.AddDays(-9), true);
+                check(Has($"{stats.Today.AddDays(-9):yyyy-MM-dd} 至 {stats.Today.AddDays(-7):yyyy-MM-dd}") &&
+                    Has("ze_test"), "reverse date range includes both endpoints");
+                editor.SelectStatsDate(stats.Today.AddDays(-9), false);
+                check(!Has("ze_test"), "deselect restores previous range");
+                editor.Close();
+            }
+            catch (Exception ex) { failure = ex; }
+        });
+        thread.SetApartmentState(ApartmentState.STA);
+        thread.Start();
+        thread.Join();
+        if (failure != null) throw new Exception("Statistics page failed", failure);
     }
 }

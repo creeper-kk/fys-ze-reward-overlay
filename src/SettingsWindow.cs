@@ -927,6 +927,7 @@ public sealed partial class SettingsWindow : Window
         title.Margin = new Thickness(0, 16, 0, 8);
         (string Version, string Summary)[] releases =
         [
+            ("1.4.3.3", "更新云点热力图, 优化了统计信息的界面"),
             ("1.4.3.2", "修复地图参数浮点尾差，统一悬浮窗、比分、统计分页和设置中的分隔符为 |。"),
             ("1.4.3.1", "新增 ZE 回合计时、低保预估、换图云点汇总和近 7 天统计，支持查看 ZE 回合明细与魔兽混战击杀。屏幕准心支持导入 CS2 和旧版 CSGO- 代码，导出时自动复制新版静态准心代码。"),
             ("1.4.2.2", "修复旧版更新器提示「Windows x64 更新包缺少文件或格式无效」的问题。"),
