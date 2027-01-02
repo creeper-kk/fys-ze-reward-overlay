@@ -141,12 +141,12 @@ public sealed partial class SettingsWindow
                 Place(month, Math.Min(x, 51), 0, 3);
             }
             int level = day.Points <= 0 ? 0 : (int)Math.Ceiling(4 * Math.Sqrt((double)day.Points / max));
-            bool edge = date == anchor || date == endpoint;
+            bool selected = anchor.HasValue && date >= selectedDays[^1].Date && date <= selectedDays[0].Date;
             var tile = new Border
             {
                 Background = colors[level], CornerRadius = new CornerRadius(3), Margin = new Thickness(1.2),
-                BorderBrush = outline, BorderThickness = new Thickness(edge ? 2 : 0),
-                Opacity = anchor.HasValue && (date < selectedDays[^1].Date || date > selectedDays[0].Date) ? .42 : 1,
+                BorderBrush = outline, BorderThickness = new Thickness(selected ? 2 : 0),
+                Opacity = anchor.HasValue && !selected ? .42 : 1,
                 Cursor = System.Windows.Input.Cursors.Hand,
             };
             tile.ToolTip = "";

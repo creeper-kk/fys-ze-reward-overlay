@@ -8,6 +8,7 @@ internal static class StatisticsTests
     {
         VerifyRanges(check);
         var clock = new FakeTimeProvider();
+        clock.Advance(new DateTimeOffset(new DateTime(2027, 1, 1, 9, 0, 0, DateTimeKind.Local)) - clock.GetUtcNow());
         var stats = new GameStatistics(directory, clock);
         var settings = new Settings { BroadcastPath = Path.Combine(directory, "stats-input.txt"), IsSvip = true };
         var reward = new Reward(4, 20000, 12, 24000, 0.6m, 0.5m);
@@ -206,6 +207,8 @@ internal static class StatisticsTests
                 var tiles = Children(root).OfType<Border>().Where(b => b.Cursor == System.Windows.Input.Cursors.Hand).ToArray();
                 check(tiles.Length >= 365 && tiles.Count(b => b.ActualWidth > 5) >= 365 && Has("ze_test"),
                     "annual heatmap and round details at minimum window width");
+                int Highlighted() => Children(root).OfType<Border>().Count(b =>
+                    b.Cursor == System.Windows.Input.Cursors.Hand && b.BorderThickness.Left > 0 && b.Opacity == 1);
                 editor.ApplyRange(new StatsRange(7));
                 check(!Has("ze_test"), "week filter hides older rounds");
                 editor.SelectStatsDate(stats.Today.AddDays(-7), false);
@@ -213,8 +216,14 @@ internal static class StatisticsTests
                 editor.SelectStatsDate(stats.Today.AddDays(-9), true);
                 check(Has($"{stats.Today.AddDays(-9):yyyy-MM-dd} 至 {stats.Today.AddDays(-7):yyyy-MM-dd}") &&
                     Has("ze_test"), "reverse date range includes both endpoints");
+                check(Highlighted() == 3, "reverse Shift selection outlines all three days, including December 31");
                 editor.SelectStatsDate(stats.Today.AddDays(-9), false);
-                check(!Has("ze_test"), "deselect restores previous range");
+                check(!Has("ze_test") && Highlighted() == 0, "deselect restores previous range and removes outlines");
+                editor.SelectStatsDate(new DateOnly(2026, 12, 30), false);
+                editor.SelectStatsDate(new DateOnly(2027, 1, 1), true);
+                check(Highlighted() == 3 && Has("ze_test"), "forward Shift selection outlines all days across New Year");
+                editor.SelectStatsDate(new DateOnly(2027, 1, 5), true);
+                check(Highlighted() == 7, "extending across a week outlines the entire range");
                 editor.Close();
             }
             catch (Exception ex) { failure = ex; }
