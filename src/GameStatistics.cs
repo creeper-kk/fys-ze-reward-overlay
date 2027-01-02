@@ -70,7 +70,9 @@ internal sealed class GameStatistics
     internal bool RoundStarted { get; private set; }
     internal DateTime Now => clock.GetLocalNow().DateTime;
     internal DateOnly Today => DateOnly.FromDateTime(Now);
-    internal const int SummaryDays = 365, DetailDays = 14;
+    internal const int SummaryDays = 365;
+    private const int OtherDetailDays = 14;
+    internal int RoundRetentionDays { get; private set; }
     private DateOnly retentionDate;
     internal DayStats[] DailyHistory()
     {
@@ -82,12 +84,14 @@ internal sealed class GameStatistics
     internal ZeResult[] RecentRounds()
     {
         var today = Today;
-        return rounds.Where(r => Within(today, DateOnly.FromDateTime(r.Ended), DetailDays)).Reverse().ToArray();
+        return rounds.Where(r => Within(today, DateOnly.FromDateTime(r.Ended), RoundRetentionDays)).Reverse().ToArray();
     }
 
-    internal GameStatistics(string directory, TimeProvider? clock = null)
+    internal GameStatistics(string directory, TimeProvider? clock = null, int roundRetentionDays = Settings.DefaultRoundRetentionDays)
     {
         this.clock = clock ?? TimeProvider.System;
+        ArgumentOutOfRangeException.ThrowIfNegative(roundRetentionDays);
+        RoundRetentionDays = roundRetentionDays;
         retentionDate = Today;
         path = Path.Combine(directory, "statistics.json");
         try
@@ -112,7 +116,16 @@ internal sealed class GameStatistics
 
     private readonly bool readOnly;
     private static bool Within(DateOnly today, DateOnly date, int limit) =>
-        date <= today && today.DayNumber - date.DayNumber < limit;
+        date <= today && (limit == 0 || today.DayNumber - date.DayNumber < limit);
+
+    internal void SetRoundRetention(int value)
+    {
+        ArgumentOutOfRangeException.ThrowIfNegative(value);
+        if (RoundRetentionDays == value) return;
+        RoundRetentionDays = value;
+        if (Prune(Today)) Save();
+        else Revision++;
+    }
 
     internal void CheckDate()
     {
@@ -127,13 +140,13 @@ internal sealed class GameStatistics
         foreach (var date in expired) days.Remove(date);
         int trimmed = 0;
         foreach (var day in days.Values)
-            if (day.KillMinutes != null && !Within(today, day.Date, DetailDays))
+            if (day.KillMinutes != null && !Within(today, day.Date, OtherDetailDays))
             {
                 days[day.Date] = day with { KillMinutes = null };
                 trimmed++;
             }
-        int removed = rounds.RemoveAll(r => !Within(today, DateOnly.FromDateTime(r.Ended), DetailDays));
-        if (LastMap is { } last && !Within(today, last.Date, DetailDays))
+        int removed = rounds.RemoveAll(r => !Within(today, DateOnly.FromDateTime(r.Ended), RoundRetentionDays));
+        if (LastMap is { } last && !Within(today, last.Date, OtherDetailDays))
         {
             LastMap = null;
             return true;

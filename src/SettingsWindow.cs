@@ -41,7 +41,8 @@ public sealed partial class SettingsWindow : Window
     private readonly TextBox rewardMinutes = new();
     private readonly CheckBox autoUpdate = new() { Tag = "关闭", Content = "开启" };
     private readonly TextBox autoUpdateDays = new();
-    private int aboutPageIndex;
+    private int aboutPageIndex, configurationPageIndex;
+    private readonly TextBox roundRetentionDays = new();
     private readonly Border editorFooter;
     internal AppUpdates? Updates { get; init; }
     private readonly ComboBox fonts = new();
@@ -581,9 +582,14 @@ public sealed partial class SettingsWindow : Window
 
     private void AddConfigurationPage()
     {
+        configurationPageIndex = pages.Count;
         var panel = AddPage("配置管理", "\uE8B7");
         AddActionRow(panel, "导入配置", "从 JSON 文件载入配置并立即应用，覆盖现有设置。", Button("导入…", ImportSettings, false));
         AddActionRow(panel, "导出配置", "将当前已保存的设置备份为 JSON 文件。", Button("导出…", ExportSettings, false));
+        Section(panel, "统计信息");
+        AutomationProperties.SetName(roundRetentionDays, "ZE 回合明细保留天数");
+        AddNumber(panel, "ZE 回合明细保留时间", roundRetentionDays, "天（0 为永久）");
+        Note(panel, "默认保留含今天在内的 14 天。永久保留会增加统计文件大小。每日汇总仍保留 365 天。");
         Section(panel, "操作");
         var reset = Button("恢复为默认", RestoreDefaults, false);
         reset.Foreground = reset.BorderBrush = OverlayWindow.Brush("#FF5377");
@@ -830,6 +836,7 @@ public sealed partial class SettingsWindow : Window
         path.Text = next.BroadcastPath;
         pollSeconds.Text = (next.PollIntervalMilliseconds / 1000d).ToString("0.###", CultureInfo.CurrentCulture);
         rewardMinutes.Text = next.RewardRefreshMinutes.ToString(CultureInfo.CurrentCulture);
+        roundRetentionDays.Text = next.RoundRetentionDays.ToString(CultureInfo.CurrentCulture);
         autoUpdate.IsChecked = next.AutoUpdateDays > 0;
         autoUpdateDays.Text = (next.AutoUpdateDays > 0 ? next.AutoUpdateDays : Settings.DefaultAutoUpdateDays).ToString(CultureInfo.CurrentCulture);
         autoUpdateDays.IsEnabled = autoUpdate.IsChecked == true;
@@ -1353,8 +1360,19 @@ public sealed partial class SettingsWindow : Window
         if (choice == MessageBoxResult.Yes) ApplyConfiguration(Settings.CreateDefault(), "已恢复为默认配置");
     }
 
+    private bool ConfirmRoundRetention(Settings next)
+    {
+        int limit = next.RoundRetentionDays;
+        if (limit == 0 || limit == currentSettings().RoundRetentionDays) return true;
+        int count = recent.Count(r => statsDate.DayNumber - DateOnly.FromDateTime(r.Ended).DayNumber >= limit);
+        return count == 0 || MessageBox.Show(this,
+            $"改为保留最近 {limit} 天将删除 {count} 条 ZE 回合明细，无法恢复。确定继续吗？",
+            "缩短回合明细保留时间", MessageBoxButton.YesNo, MessageBoxImage.Warning, MessageBoxResult.No) == MessageBoxResult.Yes;
+    }
+
     private void ApplyConfiguration(Settings next, string success)
     {
+        if (!ConfirmRoundRetention(next)) return;
         var message = apply(next, false);
         if (message is not null) { SetError(message); return; }
         LoadEditor(next);
@@ -1464,6 +1482,13 @@ public sealed partial class SettingsWindow : Window
         { SelectPage(0); SetError("请填写" + BroadcastFiles.DisplayName + "的绝对路径。"); return; }
         if (!OverlayOptions.TryIntervals(pollSeconds.Text, rewardMinutes.Text, out int milliseconds, out int minutes, out var validation))
         { SelectPage(0); SetError(validation); return; }
+        if (!int.TryParse(roundRetentionDays.Text, out int retention) || retention < 0)
+        {
+            SelectPage(configurationPageIndex);
+            SetError("回合明细保留天数请输入非负整数，0 表示永久保留。");
+            roundRetentionDays.Focus();
+            return;
+        }
         int updateDays = 0;
         if (autoUpdate.IsChecked == true && (!int.TryParse(autoUpdateDays.Text, out updateDays) || updateDays is < 1 or > Settings.MaxAutoUpdateDays))
         {
@@ -1502,10 +1527,12 @@ public sealed partial class SettingsWindow : Window
         next.BroadcastPath = selectedPath;
         next.PollIntervalMilliseconds = milliseconds;
         next.RewardRefreshMinutes = minutes;
+        next.RoundRetentionDays = retention;
         next.AutoUpdateDays = updateDays;
         next.ObsEnabled = obsEnabled.IsChecked == true;
         next.KzEnabled = kzEnabled.IsChecked == true;
         next.KzMode = kzMode.SelectedValue is KzMode mode ? mode : KzMode.Auto;
+        if (!ConfirmRoundRetention(next)) return;
         var message = apply(next, true);
         if (message is not null) SetError(message);
         else SetSuccess("设置已保存");

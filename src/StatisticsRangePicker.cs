@@ -266,7 +266,7 @@ public sealed partial class SettingsWindow
             var range = preset == StatsRange.Custom
                 ? new StatsRange(0, values[0], values[1], live.IsChecked == true)
                 : new StatsRange(preset);
-            if (range.Validate(statsNow) is { } error) { message.Text = error; return; }
+            if (range.Validate(statsNow, detailDays) is { } error) { message.Text = error; return; }
             popup.IsOpen = false;
             ApplyRange(range);
         }

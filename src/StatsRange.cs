@@ -24,15 +24,16 @@ internal sealed record StatsRange(int Days, DateTime Start = default, DateTime E
         return (now.Date.AddDays(1 - Days), now.Date.AddDays(1).AddMinutes(-1));
     }
 
-    internal string? Validate(DateTime now)
+    internal string? Validate(DateTime now, int retention = Settings.DefaultRoundRetentionDays)
     {
         var (start, end) = Resolve(now);
         if (start > end) return "开始时间不能晚于结束时间";
         if (start.Date < now.Date.AddDays(1 - GameStatistics.SummaryDays) || end.Date > now.Date)
             return "请选择最近 365 天内的日期";
-        var limit = now.Date.AddDays(1 - GameStatistics.DetailDays);
+        if (retention == 0 || retention >= GameStatistics.SummaryDays) return null;
+        var limit = now.Date.AddDays(1 - retention);
         if ((start < limit && start != start.Date) || (end < limit && end.TimeOfDay != new TimeSpan(23, 59, 0)))
-            return "14 天前仅支持整日，请用 00:00 开始、23:59 结束";
+            return $"仅近 {retention} 天可按分钟筛选，更早请按整日选择";
         return null;
     }
 

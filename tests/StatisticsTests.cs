@@ -113,7 +113,8 @@ internal static class StatisticsTests
         check(stats.DailyHistory()[6].Points == 12 && Today().Points == 0, "local calendar week includes six days ago");
         clock.Advance(TimeSpan.FromDays(1));
         check(stats.DailyHistory()[7].Points == 12 && stats.RecentRounds().Length == 12, "retain the second week");
-        VerifyPage(stats, check);
+        var archived = VerifyRetention(directory, check);
+        VerifyPage(stats, archived, check);
         clock.Advance(TimeSpan.FromDays(6));
         stats = new GameStatistics(directory, clock);
         check(stats.RecentRounds().Length == 12 && stats.LastMap == summary, "day fourteen includes details");
@@ -179,7 +180,48 @@ internal static class StatisticsTests
             "use full day totals without round details");
     }
 
-    private static void VerifyPage(GameStatistics stats, Action<bool, string> check)
+    private static GameStatistics VerifyRetention(string directory, Action<bool, string> check)
+    {
+        var profile = Directory.CreateDirectory(Path.Combine(directory, "retention")).FullName;
+        var path = Path.Combine(profile, "settings.json");
+        File.WriteAllText(path, "{}");
+        check(Settings.Load(profile).RoundRetentionDays == 14, "old profiles default to fourteen days");
+        var settings = Settings.CreateDefault();
+        settings.RoundRetentionDays = 0;
+        settings.Save(profile);
+        check(Settings.Load(profile).RoundRetentionDays == 0 && Settings.Import(path).RoundRetentionDays == 0,
+            "permanent retention survives restart and import");
+        var clock = new FakeTimeProvider();
+        var now = clock.GetLocalNow().DateTime;
+        var file = Path.Combine(profile, "statistics.json");
+        var round = new ZeResult(now, "ze_recent", 1, false, "通关", null, 24, 120, false, 8, "");
+        File.WriteAllText(file, System.Text.Json.JsonSerializer.Serialize(new
+        {
+            Days = new[] { new DayStats(DateOnly.FromDateTime(now.AddDays(-30)), 8) },
+            Rounds = new[] { round with { Ended = now.AddDays(-400), Map = "ze_archived" },
+                round with { Ended = now.AddDays(-30) }, round with { Ended = now.AddDays(-29) }, round }
+        }));
+        var archived = new GameStatistics(profile, clock, Settings.Load(profile).RoundRetentionDays);
+        check(archived.RecentRounds().Length == 4 && archived.DailyHistory().Length == 365,
+            "permanent retention includes rounds older than annual totals");
+        var copy = new GameStatistics(profile, clock, 0);
+        copy.SetRoundRetention(30);
+        check(copy.RecentRounds().Length == 2 && copy.DailyHistory()[30].Points == 8,
+            "changing retention trims rounds immediately without removing daily totals");
+        copy = new GameStatistics(profile, clock, 30);
+        check(copy.RecentRounds().Length == 2, "custom period applied before startup pruning");
+        clock.Advance(TimeSpan.FromDays(1));
+        copy.CheckDate();
+        copy.SetRoundRetention(0);
+        check(new GameStatistics(profile, clock, 0).RecentRounds().Length == 1,
+            "midnight trims stored rounds and increasing retention does not restore deleted rounds");
+        var partial = new StatsRange(0, now.Date.AddDays(-20).AddHours(1), now);
+        check(partial.Validate(now, 14) != null && partial.Validate(now, 30) == null &&
+            partial.Validate(now, 0) == null, "minute filtering follows configurable retention");
+        return archived;
+    }
+
+    private static void VerifyPage(GameStatistics stats, GameStatistics archived, Action<bool, string> check)
     {
         static IEnumerable<DependencyObject> Children(DependencyObject parent)
         {
@@ -195,7 +237,9 @@ internal static class StatisticsTests
         {
             try
             {
-                var editor = new SettingsWindow(Settings.CreateDefault, (_, _) => null, () => { }, () => { });
+                var settings = Settings.CreateDefault();
+                int saves = 0;
+                var editor = new SettingsWindow(() => settings, (next, _) => { settings = next; saves++; return null; }, () => { }, () => { });
                 editor.UpdateStatistics(stats);
                 editor.PreviewRoundDetails();
                 var root = (FrameworkElement)editor.Content;
@@ -224,6 +268,22 @@ internal static class StatisticsTests
                 check(Highlighted() == 3 && Has("ze_test"), "forward Shift selection outlines all days across New Year");
                 editor.SelectStatsDate(new DateOnly(2027, 1, 5), true);
                 check(Highlighted() == 7, "extending across a week outlines the entire range");
+                editor.ApplyRange(new StatsRange(GameStatistics.SummaryDays));
+                editor.UpdateStatistics(archived);
+                check(Has("ze_archived"), "all rounds tab includes retained records older than a year");
+                var config = Children(root).OfType<RadioButton>().Single(b =>
+                    System.Windows.Automation.AutomationProperties.GetName(b) == "配置管理");
+                config.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                var input = Children(root).OfType<TextBox>().Single(b =>
+                    System.Windows.Automation.AutomationProperties.GetName(b) == "ZE 回合明细保留天数");
+                var save = Children(root).OfType<Button>().Single(b => Equals(b.Content, "保存设置"));
+                check(input.Text == "14", "configuration management shows default retention");
+                input.Text = "-1";
+                save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                check(saves == 0, "block negative retention");
+                input.Text = "0";
+                save.RaiseEvent(new RoutedEventArgs(Button.ClickEvent));
+                check(saves == 1 && settings.RoundRetentionDays == 0, "configuration management saves permanent retention");
                 editor.Close();
             }
             catch (Exception ex) { failure = ex; }

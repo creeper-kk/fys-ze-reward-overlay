@@ -27,6 +27,7 @@ public sealed class Settings
     internal const int MaxColumnSpacing = 128;
     internal const bool NativeDamageEnabled = false;
     internal const int MaxRewardRefreshMinutes = 4320;
+    internal const int DefaultRoundRetentionDays = 14;
     internal const int DefaultAutoUpdateDays = 3;
     internal const int MaxAutoUpdateDays = 365;
     internal const OverlayField DefaultHiddenFields = OverlayField.Heading | OverlayField.MapTitle |
@@ -65,6 +66,7 @@ public sealed class Settings
     public RewardValueAlignment ValueAlignment { get; set; }
     public int PollIntervalMilliseconds { get; set; } = 600;
     public int RewardRefreshMinutes { get; set; } = 10;
+    public int RoundRetentionDays { get; set; } = DefaultRoundRetentionDays;
     public int AutoUpdateDays { get; set; } = DefaultAutoUpdateDays;
     public bool ObsEnabled { get; set; }
     public bool KzEnabled { get; set; } = true;
@@ -122,6 +124,8 @@ public sealed class Settings
             throw new JsonException("请选择 ZE 奖励悬浮窗的 JSON 配置文件。");
 
         var settings = FromJson(root);
+        if (root.TryGetProperty(nameof(RoundRetentionDays), out var retention) && retention.GetInt32() < 0)
+            throw new JsonException("回合明细保留天数不能为负数。");
         if (settings.BroadcastPath.Length > 0)
         {
             if (!BroadcastFiles.TryNormalize(settings.BroadcastPath, out var normalized))
@@ -168,6 +172,7 @@ public sealed class Settings
         if (string.IsNullOrWhiteSpace(BroadcastPath)) BroadcastPath = MapSource == MapSource.Gsi ? "" : BroadcastFiles.DefaultPath;
         PollIntervalMilliseconds = Math.Clamp(PollIntervalMilliseconds, 200, 60000);
         RewardRefreshMinutes = Math.Clamp(RewardRefreshMinutes, 1, MaxRewardRefreshMinutes);
+        if (RoundRetentionDays < 0) RoundRetentionDays = DefaultRoundRetentionDays;
         AutoUpdateDays = Math.Clamp(AutoUpdateDays, 0, MaxAutoUpdateDays);
         if (string.IsNullOrWhiteSpace(OverlayFontFamily)) OverlayFontFamily = FontCatalog.DefaultName;
         GlobalTextStyle = GlobalTextStyle?.Validated() ?? new();

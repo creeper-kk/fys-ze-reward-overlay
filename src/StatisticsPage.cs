@@ -26,6 +26,7 @@ public sealed partial class SettingsWindow
     private readonly StackPanel dailyTable = new();
     private Button rangeButton = null!;
     private DateTime statsNow;
+    private int detailDays = Settings.DefaultRoundRetentionDays;
     private RadioButton showRounds = null!;
     private DayStats[] history = [], selectedDays = [];
     private ZeResult[] recent = [], results = [];
@@ -81,7 +82,7 @@ public sealed partial class SettingsWindow
         card.Children.Add(legend);
 
         var showDaily = Option("每日统计", "StatisticsView");
-        showRounds = Option("ZE 回合明细 · 近 14 天", "StatisticsView");
+        showRounds = Option("ZE 回合明细", "StatisticsView");
         panel.Children.Add(new DockPanel { Children = { showDaily, showRounds, pager }, Margin = new Thickness(0, 0, 0, 6) });
         panel.Children.Add(dailyTable);
         panel.Children.Add(detailsTable);
@@ -227,10 +228,13 @@ public sealed partial class SettingsWindow
         int pageCount = Math.Max(1, (results.Length + size - 1) / size);
         resultPage = Math.Clamp(index, 0, pageCount - 1);
         detailsTable.Children.Clear();
+        bool multiYear = results.Length > 0 && results[^1].Ended.Year != statsDate.Year;
+        if (results.Length > 0 && DateOnly.FromDateTime(results[^1].Ended) < history[^1].Date)
+            Note(detailsTable, "明细包含一年前的记录，顶部汇总和热力图仅显示近一年。");
         void Row(ZeResult? entry, int i, params string[] values)
         {
             var row = new Grid { MinHeight = 36 };
-            int[] widths = [99, 0, 70, 70, 72, 48, 70, 54];
+            int[] widths = [multiYear ? 130 : 99, 0, 70, 70, 72, 48, 70, 54];
             for (int col = 0; col < widths.Length; col++)
             {
                 row.ColumnDefinitions.Add(new ColumnDefinition { Width = widths[col] == 0
@@ -253,11 +257,11 @@ public sealed partial class SettingsWindow
         for (int i = resultPage * size; i < Math.Min(results.Length, (resultPage + 1) * size); i++)
         {
             var r = results[i];
-            Row(r, i, r.Ended.ToString("MM/dd HH:mm"), r.Map,
+            Row(r, i, r.Ended.ToString(multiYear ? "yyyy/MM/dd HH:mm" : "MM/dd HH:mm"), r.Map,
                 r.Stage.HasValue ? $"第{r.Stage}关{(r.Inferred ? "*" : "")}" : "—", r.Result,
                 r.DamageText, r.Players?.ToString() ?? "—", r.Duration, r.Points.ToString("N0"));
         }
-        if (results.Length == 0) Note(detailsTable, "所选日期内没有可查看的记录。回合明细仅保留最近 14 天。");
+        if (results.Length == 0) Note(detailsTable, "所选日期内没有可查看的记录。");
         ShowPager(resultPage, pageCount, ShowRoundPage);
         Note(detailsTable, "16k 表示估算伤害 16,000。* 表示比分推断的关卡，≥ 表示中途开始计时。鼠标悬停在记录上可查看未计入的原因。");
     }
@@ -279,6 +283,8 @@ public sealed partial class SettingsWindow
             return;
         }
         statsNow = now;
+        detailDays = statistics.RoundRetentionDays;
+        showRounds.Content = detailDays == 0 ? "ZE 回合明细 · 永久" : $"ZE 回合明细 · 近 {detailDays} 天";
         statsRevision = statistics.Revision;
         statsDate = statistics.Today;
         var updated = statistics.DailyHistory();
@@ -290,7 +296,7 @@ public sealed partial class SettingsWindow
         settlement.Text = statistics.LastMap is { } last
             ? $"{last.Date:MM/dd}   {last.Map}   ·   通关 {last.Passes:N0}   +   低保 {last.Minimum:N0}   =   预计 {last.Points:N0} 云点"
             : "暂无换图记录";
-        if (filter.Validate(statsNow) != null) filter = new(GameStatistics.SummaryDays);
+        if (filter.Validate(statsNow, detailDays) != null) filter = new(GameStatistics.SummaryDays);
         if (anchor < history[^1].Date || endpoint < history[^1].Date || anchor > statsDate || endpoint > statsDate)
             ApplyRange(filter);
         else RefreshStats(false, redraw);
@@ -320,7 +326,9 @@ public sealed partial class SettingsWindow
         bool timed = from != from.Date || to.TimeOfDay != new TimeSpan(23, 59, 0);
         rangeCaption.Text = timed ? $"{from:yyyy-MM-dd HH:mm} 至 {to:yyyy-MM-dd HH:mm}"
             : start == end ? $"{start:yyyy-MM-dd}" : $"{start:yyyy-MM-dd} 至 {end:yyyy-MM-dd}";
-        results = recent.Where(r => r.Ended >= from && r.Ended < to.AddMinutes(1)).ToArray();
+        results = !anchor.HasValue && filter.Days == GameStatistics.SummaryDays
+            ? recent
+            : recent.Where(r => r.Ended >= from && r.Ended < to.AddMinutes(1)).ToArray();
         selectedDays = history.Where(d => d.Date >= start && d.Date <= end)
             .Select(d => StatsRange.Slice(d, results, from, to)).ToArray();
         pointsTotal.Text = selectedDays.Sum(d => d.Points).ToString("N0");
@@ -328,7 +336,7 @@ public sealed partial class SettingsWindow
         minimumTotal.Text = selectedDays.Sum(d => d.Minimum).ToString("N0");
         clearsTotal.Text = selectedDays.Sum(d => d.Clears).ToString("N0");
         bool missingKills = selectedDays.Any(d => d.Kills < 0);
-        killsTotal.ToolTip = missingKills ? "旧版仅记录整日击杀，无法按分钟统计" : null;
+        killsTotal.ToolTip = missingKills ? "缺少该时段的分钟击杀记录，无法按分钟统计" : null;
         killsTotal.Text = missingKills ? "—" : selectedDays.Sum(d => d.Kills).ToString("N0");
         int skipped = selectedDays.Sum(d => d.Unknown);
         statsWarning.Text = (skipped > 0 ? $"有 {skipped} 回合未能确认人数或奖励，未计入合计。请在直播助手中勾选人数、地图、区服和关卡。" : "") + statsError;

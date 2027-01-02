@@ -67,7 +67,7 @@ public sealed class OverlayWindow : Window
         this.demo = demo;
         this.interactiveSetup = interactiveSetup;
         rewards = new RewardRepository(Path.Combine(directory, "cache"));
-        statistics = new GameStatistics(directory);
+        statistics = new GameStatistics(directory, roundRetentionDays: settings.RoundRetentionDays);
         ApplyUpdateIntervals();
         Title = demo ? "ZE 奖励悬浮窗 · 演示" : "ZE 奖励悬浮窗";
         WindowStyle = WindowStyle.None;
@@ -754,6 +754,8 @@ public sealed class OverlayWindow : Window
         bool timeoutChanged = settings.AutoCloseMapParameters != next.AutoCloseMapParameters ||
             settings.MapParametersCloseSeconds != next.MapParametersCloseSeconds;
         settings = next;
+        statistics.SetRoundRetention(settings.RoundRetentionDays);
+        settingsWindow?.UpdateStatistics(statistics);
         crosshairWindow?.Update(settings.Crosshair);
         parameterWindow?.SetPosition(settings.MapParametersPosition);
         if (timeoutChanged) ResetParameterTimer();
